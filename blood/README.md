@@ -40,6 +40,7 @@ Tests: `blood test core`, `blood test store`, `blood test app`.
 - Reply quotes show no time, and subscript and superscript are only smaller. Formatting does not go on past the end of a wrongly nested element.
 - Links do not open. Tables are plain rows, without columns that line up.
 - Only seven emoji show in color. Most others are an empty box on Linux, because the toolkit has no color emoji there. The seven are pictures inside the program. Italic text only gets a softer color, because the toolkit has no italic yet.
+- The window has no smallest size. Below about 700 points in width parts of it no longer fit.
 - A conversation shows 50 messages at a time. Older ones are only reachable through search.
 - Search sorts by date. The original sorts by relevance.
 

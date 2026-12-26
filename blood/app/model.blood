@@ -45,6 +45,8 @@ struct State {
     filter: Filter = .All
     collapsed: Vec<str> = ["Customers"]
     shared: bool = false
+    /// Read while the list shows unread chats: it stays there until the filter changes.
+    kept: str = ""
     me: str = ME
     me_name: str = ME_NAME
     chats: Vec<teams.store.Chat> = []
@@ -101,7 +103,7 @@ fn update(mut s: State, msg: Msg) needs { sql.Db, std.sys.Clock } {
 priv fn apply(mut s: State, msg: Msg) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     match msg {
         .Go(area) => s.area = area
-        .Show(filter) => s.filter = filter
+        .Show(filter) => { s.filter = filter; s.kept = "" }
         .Fold(name) => {
             let was = is_collapsed(s, name)
             let kept: Vec<str> = [other.clone() for other in s.collapsed if other != name]
@@ -110,7 +112,10 @@ priv fn apply(mut s: State, msg: Msg) needs { sql.Db, std.sys.Clock } fails { sq
         }
         .Tab(shared) => s.shared = shared
         .NotYet(what) => s.problem = "$what: not built yet."
-        .Open(id) => open_chat(mut s, id)?
+        .Open(id) => {
+            s.kept = id.clone()
+            open_chat(mut s, id)?
+        }
         .OpenHit { chat, message } => {
             open_chat(mut s, chat)?
             for m in s.messages { if m.message_id == message { s.target = .Some(message.clone()) } }
@@ -124,7 +129,7 @@ priv fn apply(mut s: State, msg: Msg) needs { sql.Db, std.sys.Clock } fails { sq
         .Draft(text) => s.draft = text.clone()
         .Query(text) => {
             s.query = text.clone()
-            s.area = .Chat
+            if !text.trim().is_empty() { s.area = .Chat }
             find(mut s)?
         }
         .ClearQuery => {

@@ -16,6 +16,8 @@ struct Look {
     background: Option<u32> = .None
     /// The text names a picture, such as an emoji.
     picture: bool = false
+    /// Lines may end inside a word, as in a preview of one line.
+    anywhere: bool = false
     size: f32 = BODY_SIZE
 }
 
@@ -44,6 +46,9 @@ const RULE_HEIGHT: f32 = 13.0
 /// The least a rule takes. It is drawn as wide as its message.
 const RULE_WIDTH: f32 = 120.0
 const TAB: str = "    "
+const COLOR_MARK: str = "\u{fe0f}"
+const JOINER: str = "\u{200d}"
+const SKIN_TONES: [str; 5] = ["\u{1f3fb}", "\u{1f3fc}", "\u{1f3fd}", "\u{1f3fe}", "\u{1f3ff}"]
 
 struct Flow {
     lines: Vec<Line> = []
@@ -145,12 +150,20 @@ fn words_of(text: str) -> Vec<str> {
 /// Text with its emoji taken out as pictures: the window has no color emoji on Linux.
 priv fn flow_text<Msg>(mut v: ui.View<Msg>, mut f: Flow, text: str, look: Look) {
     let plain = ""
+    let letters: Vec<str> = []
     for c in text.chars() {
         let letter = ""
         std.text.push_char(mut letter, c)
+        letters.push(letter)
+    }
+    let after_picture = false
+    for i in 0..letters.len() {
+        let letter = letters[i].clone()
         // It only asks for the color version of the emoji before it.
-        if letter == "\u{fe0f}" { continue }
-        if letter.len() == 1 || picture_index(letter).is_none() { plain.push(letter); continue }
+        if after_picture && letter == COLOR_MARK { continue }
+        after_picture = false
+        if letter.len() == 1 || picture_index(letter).is_none() || is_joined(letters, i) { plain.push(letter); continue }
+        after_picture = true
         flow_words(mut v, mut f, plain, look)
         plain = ""
         let side = std.f32.round(look.size * 1.3)
@@ -161,9 +174,21 @@ priv fn flow_text<Msg>(mut v: ui.View<Msg>, mut f: Flow, text: str, look: Look) 
     flow_words(mut v, mut f, plain, look)
 }
 
+/// Whether an emoji is one part of a longer one, such as a thumb with a skin tone.
+priv fn is_joined(letters: Vec<str>, at: u64) -> bool {
+    if at > 0 && letters[at - 1] == JOINER { return true }
+    let next = at + 1
+    if next < letters.len() && letters[next] == COLOR_MARK { next += 1 }
+    if next >= letters.len() { return false }
+    if letters[next] == JOINER { return true }
+    for tone in SKIN_TONES { if letters[next] == tone { return true } }
+    false
+}
+
 priv fn flow_words<Msg>(mut v: ui.View<Msg>, mut f: Flow, text: str, look: Look) {
     let room = f.max - f.indent
     let font = font_of(look)
+    if look.anywhere { flow_letters(mut v, mut f, text, look); return }
     for word in words_of(text) {
         let solid = word.trim_end().clone()
         let width = text_width(mut v, solid, font)

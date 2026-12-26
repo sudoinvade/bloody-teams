@@ -2,15 +2,21 @@
 namespace teams.app
 
 const SIDEBAR: f32 = 320.0
+const NARROW_SIDEBAR: f32 = 250.0
+/// Below this the window saves room.
+const NARROW: f32 = 900.0
+const PREVIEW_LETTERS: u64 = 120
 const LIST_PAD: f32 = 8.0
 const ROW_PAD: f32 = 8.0
 const CHAT_AVATAR: f32 = 38.0
+
+fn sidebar_width(window: f32) -> f32 { if window < NARROW { NARROW_SIDEBAR } else { SIDEBAR } }
 
 fn draw_sidebar(s: State, mut v: ui.View<Msg>) {
     let panel = v.style(ui.Style { bg: .Some(rgb(PANEL)), radius: 10.0, clip_children: true })
     let title = ink(mut v, INK, 17.0, ui.FACE_BOLD)
     let searching = !s.query.trim().is_empty()
-    v.col("sidebar", ui.Box { w: .Fixed(SIDEBAR), h: .Fill, style: panel }) { mut v =>
+    v.col("sidebar", ui.Box { w: .Fixed(sidebar_width(v.width())), h: .Fill, style: panel }) { mut v =>
         v.row("head", ui.Box { h: .Fixed(52.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
             v.text("title", if searching { "Search results" } else { "Chat" }, title)
             v.space()
@@ -65,7 +71,7 @@ priv fn draw_folders(s: State, mut v: ui.View<Msg>) {
 priv fn draw_filtered(s: State, mut v: ui.View<Msg>) {
     let shown: u64 = 0
     for ix in 0..s.chats.len() {
-        if !passes(s.chats[ix], s.filter) { continue }
+        if !passes(s.chats[ix], s.filter) && s.chats[ix].id != s.kept { continue }
         draw_chat(s, mut v, ix)
         shown += 1
     }
@@ -84,10 +90,18 @@ fn preview_of(s: State, chat: teams.store.Chat) -> str {
 }
 
 
-/// One line of text with its emoji, cut at the end of a word.
+/// One line of text with its emoji, cut where the room ends.
 priv fn preview_line(s: State, mut v: ui.View<Msg>, text: str, hex: u32, room: f32) {
-    let look = Look { size: 12.0, color: .Some(hex) }
-    let lines = lay_out_as(mut v, [.Text(text.replace("\n", " "))], room - 12.0, look)
+    let look = Look { size: 12.0, color: .Some(hex), anywhere: true }
+    // More than fits is never laid out, however long the message is.
+    let start = ""
+    let count: u64 = 0
+    for c in text.replace("\n", " ").chars() {
+        if count == PREVIEW_LETTERS { break }
+        std.text.push_char(mut start, c)
+        count += 1
+    }
+    let lines = lay_out_as(mut v, [.Text(start)], room - 12.0, look)
     v.row("preview", ui.Box { w: .Fixed(room), h: .Fixed(17.0), align: .Center }) { mut v =>
         if lines.is_empty() { return }
         for i in 0..lines[0].runs.len() { draw_run(s, mut v, i, lines[0].runs[i]) }
@@ -105,7 +119,7 @@ priv fn draw_chat(s: State, mut v: ui.View<Msg>, ix: u64) {
     let name = ink(mut v, INK, 13.5, face)
     let time = ink(mut v, if loud { LINK } else { FAINT }, 11.5, ui.FACE_REGULAR)
     let when = short_label(s.chat_times[ix], s.today)
-    let room = SIDEBAR - 2.0 * (LIST_PAD + ROW_PAD) - CHAT_AVATAR - 12.0
+    let room = sidebar_width(v.width()) - 2.0 * (LIST_PAD + ROW_PAD) - CHAT_AVATAR - 12.0
     let title = one_line(mut v, chat.title, ui.Font.sized(13.5, face), room - text_width(mut v, when, ui.Font.sized(11.5, ui.FACE_REGULAR)) - 8.0)
     v.row(chat.id, ui.Box { h: .Fixed(54.0), align: .Center, gap: 12.0, style: row, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
         chat_avatar(s, mut v, chat, CHAT_AVATAR, behind)
@@ -138,7 +152,7 @@ priv fn draw_hits(s: State, mut v: ui.View<Msg>) {
     for ix in 0..s.hits.len() {
         let hit = s.hits[ix]
         let when = short_label(s.hit_times[ix], s.today)
-        let body = one_line(mut v, hit.body, ui.Font.sized(12.0, ui.FACE_REGULAR), SIDEBAR - 2.0 * 16.0)
+        let body = one_line(mut v, hit.body, ui.Font.sized(12.0, ui.FACE_REGULAR), sidebar_width(v.width()) - 2.0 * 16.0)
         v.col("${hit.conversation_id}/${hit.message_id}", ui.Box { h: .Fixed(48.0), justify: .Center, gap: 2.0, style: row, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             v.row("top", ui.Box { align: .Center }) { mut v =>
                 v.text("sender", hit.sender_name, name)

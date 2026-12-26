@@ -60,7 +60,7 @@ test "a search hit opens its chat and is marked until the user scrolls" {
     }
 }
 
-test "clicking a chat, typing and Enter work in the window" {
+test "clicking a chat in the window opens it" {
     provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
         let s = start()?
         let w = scene()
@@ -119,6 +119,7 @@ test "long conversations and long lists are drawn" {
         let sh = ui.FakeShell {}
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
         update(mut s, .ScrollTo(5000.0))
+        w.invalidate()
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
         assert w.node_count() > 100
     }
@@ -221,20 +222,64 @@ test "folders, filters and areas" {
     }
 }
 
-test "every area and tab can be drawn" {
+/// How many nodes the window has now.
+fn drawn(s: State, mut w: ui.Scene<Msg>) -> u64 {
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.node_count()
+}
+
+test "every area and tab is drawn" {
     provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
         let s = start()?
         let w = scene()
-        let sh = ui.FakeShell {}
-        let areas: Vec<Area> = [.Activity, .Teams, .Calendar, .Calls, .Chat]
+        let chat = drawn(s, mut w)
+        let areas: Vec<Area> = [.Activity, .Teams, .Calendar, .Calls]
         for area in areas {
             update(mut s, .Go(area))
-            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+            assert drawn(s, mut w) * 3 < chat
         }
-        update(mut s, .Tab(true))
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        update(mut s, .Go(.Chat))
+        assert drawn(s, mut w) == chat
         update(mut s, .Show(.Unread))
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-        assert w.node_count() > 50
+        assert drawn(s, mut w) < chat
+        update(mut s, .Show(.All))
+        update(mut s, .Tab(true))
+        let shared = drawn(s, mut w)
+        assert shared < chat
+        update(mut s, .NotYet("Calls"))
+        assert drawn(s, mut w) > shared
     }
+}
+
+test "a chat read under the Unread filter stays until the filter changes" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let s = start()?
+        update(mut s, .Show(.Unread))
+        let unread: Vec<str> = [chat.id.clone() for chat in s.chats if passes(chat, .Unread)]
+        update(mut s, .Open(unread[0].clone()))
+        assert s.kept == unread[0]
+        update(mut s, .Show(.All))
+        assert s.kept == ""
+    }
+}
+
+test "emptying the search leaves the open area alone" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let s = start()?
+        update(mut s, .Query("freeze"))
+        update(mut s, .Go(.Calendar))
+        update(mut s, .Query(""))
+        assert s.area == .Calendar
+    }
+}
+
+test "emoji made of several parts stay whole, and a preview starts with its first word" {
+    let v = ui.View.new<Msg>(64, 1180.0, 760.0)
+    let thumb = lay_out(mut v, [.Text("👍\u{1f3fd} 1\u{fe0f}")], 400.0)
+    assert thumb[0].runs.len() == 1 && !thumb[0].runs[0].look.picture
+    assert thumb[0].runs[0].text == "👍\u{1f3fd} 1\u{fe0f}"
+    let preview = lay_out_as(mut v, [.Text("You: https://example.com/a/very/long/path/without/any/space")], 120.0, Look { anywhere: true })
+    assert preview.len() > 1 && preview[0].runs[0].text.starts_with("You: https")
 }

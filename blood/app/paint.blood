@@ -24,12 +24,17 @@ fn ink<Msg>(mut v: ui.View<Msg>, hex: u32, size: f32, face: u8) -> ui.StyleId {
     v.style(ui.Style { color: .Some(rgb(hex)), font: ui.Font.sized(size, face) })
 }
 
+/// Texts from this many bytes on never fit on one line of a list.
+const SHORT: u64 = 200
+
 /// One line of text that ends in "…" where its room does. Letters are measured one by one,
 /// as the toolkit remembers a limited number of measured texts.
 fn one_line<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32) -> str {
     let out = ""
-    let used = v.measure_text("…", font)
     let flat = text.replace("\n", " ")
+    let used = v.measure_text("…", font)
+    // Only a text that is too long needs room for the dots.
+    if flat.len() < SHORT && text_width(mut v, flat, font) <= room { return flat }
     for c in flat.chars() {
         let letter = ""
         std.text.push_char(mut letter, c)
@@ -152,8 +157,12 @@ fn draw_line(s: State, mut v: ui.View<Msg>, at: u64, line: Line, width: f32) {
 fn draw_run(s: State, mut v: ui.View<Msg>, at: u64, run: Run) {
     let look = run.look
     if look.picture {
-        // Lower than the picture is tall, so that it does not float above the words.
-        v.row_ix(at, ui.Box { w: .Fixed(run.width), h: .Fixed(run.width - 6.0), align: .Center, justify: .Center }) { mut v => picture(s, mut v, "emoji", run.text, run.width - 2.0) }
+        // The empty text puts the picture on the same line as the words around it.
+        let line = v.style(ui.Style { font: ui.Font.sized(look.size, ui.FACE_REGULAR) })
+        v.stack_at("run", at, ui.Box { w: .Fixed(run.width), h: .Hug }) { mut v =>
+            v.text_box("line", " ", .Fixed(run.width), .Hug, line)
+            v.row("place", ui.Box { h: .Fixed(look.size * 1.25), align: .Center, justify: .Center }) { mut v => picture(s, mut v, "emoji", run.text, run.width - 2.0) }
+        }
         return
     }
     let hex: u32 = if look.mention || look.link { LINK } else if look.italic { SOFT } else { INK }

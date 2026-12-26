@@ -4,7 +4,7 @@
 set -eu
 
 commit=f3fc22cb0beab5bef698feaf274a7d472deb61af # v0.0.23
-here=$(cd -- "$(dirname -- "$0")" && pwd)
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 stamp="$here/pkg/.commit"
 
 if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$commit" ]; then

@@ -32,7 +32,7 @@ struct Bubble {
 fn draw_conversation(s: State, mut v: ui.View<Msg>, width: f32, tall: f32) {
     let panel = v.style(ui.Style { bg: .Some(rgb(PANEL)), radius: 10.0, clip_children: true })
     let line = v.style(ui.Style { bg: .Some(rgb(EDGE_LINE)) })
-    let notice = if !s.problem.is_empty() { s.problem.clone() } else if s.past { "You see older messages. Click here for the newest." } else { "" }
+    let notice = if !s.problem.is_empty() { s.problem.clone() } else if s.past && !s.shared { "You see older messages. Click here for the newest." } else { "" }
     let notice_h = if notice.is_empty() { 0.0 } else { NOTICE }
     let height = std.num.max(tall - HEADER - 1.0 - COMPOSER - notice_h, 0.0)
     v.col("conversation", ui.Box { h: .Fill, style: panel }) { mut v =>
@@ -40,24 +40,26 @@ fn draw_conversation(s: State, mut v: ui.View<Msg>, width: f32, tall: f32) {
         v.rect("line", ui.Box { h: .Fixed(1.0), style: line })
         if s.shared {
             not_built(s, mut v, "attach", "Shared", "Files and links from this chat will be here.")
-            return
+        } else {
+            draw_messages(s, mut v, width, height)
         }
-        draw_messages(s, mut v, width, height)
         if notice_h > 0.0 {
             let style = ink(mut v, LINK, 13.0, ui.FACE_REGULAR)
             v.row("notice", ui.Box { h: .Fixed(NOTICE), align: .Center, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v => v.text("text", notice, style) }
-            if s.past { v.on_click(.Open(s.open.clone())) }
+            if s.past && s.problem.is_empty() { v.on_click(.Open(s.open.clone())) }
         }
-        draw_composer(s, mut v)
+        if !s.shared { draw_composer(s, mut v) }
     }
 }
 
 priv fn draw_header(s: State, mut v: ui.View<Msg>, chat: teams.store.Chat) {
     let title = ink(mut v, INK, 16.0, ui.FACE_SEMIBOLD)
     let button = ink(mut v, INK, 13.5, ui.FACE_SEMIBOLD)
-    let name = one_line(mut v, chat.title, ui.Font.sized(16.0, ui.FACE_SEMIBOLD), std.num.max(v.width() - 880.0, 90.0))
+    let narrow = v.width() < NARROW
+    let taken: f32 = if narrow { RAIL + NARROW_SIDEBAR + 385.0 } else { 880.0 }
+    let name = one_line(mut v, chat.title, ui.Font.sized(16.0, ui.FACE_SEMIBOLD), std.num.max(v.width() - taken, 36.0))
     // The user is in it too.
-    let people = members_of(chat).len() + 1
+    let people = std.num.max(members_of(chat).len(), 1) + 1
     v.row("header", ui.Box { h: .Fixed(HEADER), align: .Center, gap: GAP, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
         chat_avatar(s, mut v, chat, 36.0, PANEL)
         v.text("title", name, title)
@@ -68,7 +70,7 @@ priv fn draw_header(s: State, mut v: ui.View<Msg>, chat: teams.store.Chat) {
         let style = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(RAISED)) })
         v.row("meet", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, gap: 6.0, style, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             picture(s, mut v, "video", "video", 20.0)
-            v.text("label", "Meet now", button)
+            if !narrow { v.text("label", "Meet now", button) }
         }
         v.on_click(.NotYet("Calls"))
         v.row("people", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, gap: 5.0 }) { mut v =>

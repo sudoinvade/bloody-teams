@@ -17,7 +17,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             match s.area {
                 .Chat => {
                     draw_sidebar(s, mut v)
-                    draw_conversation(s, mut v, std.num.max(width - RAIL - SIDEBAR - 3.0 * FRAME, 200.0), height - TOP - FRAME)
+                    draw_conversation(s, mut v, std.num.max(width - RAIL - sidebar_width(width) - 3.0 * FRAME, 200.0), height - TOP - FRAME)
                 }
                 .Activity => empty_area(s, mut v, "activity-on", "Activity", "Mentions, replies and reactions will be here.")
                 .Teams => empty_area(s, mut v, "teams-on", "Teams", "Your teams and their channels will be here.")

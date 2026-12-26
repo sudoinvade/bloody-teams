@@ -1,0 +1,15 @@
+namespace teams.core
+
+test "plain text strips tags and collapses white space" {
+    assert plain_text("<p>Hello <b>big</b></p>\n<p>world &amp; co</p>") == "Hello big world & co"
+}
+
+test "typed text becomes one escaped paragraph per line" {
+    assert text_to_html("  1 < 2 & \"x\"\nnext ") == .Some("<p>1 &lt; 2 &amp; &quot;x&quot;</p><p>next</p>")
+    assert text_to_html(" \n ") == .None
+}
+
+test "what is sent reads back as typed" {
+    let sent = text_to_html("a <b>\nc") ?? ""
+    assert html_to_spans(sent) == [.Text("a <b>"), .LineBreak, .Text("c")]
+}

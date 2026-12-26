@@ -1,0 +1,198 @@
+/// A small, forgiving HTML fragment parser: enough of the HTML5 tree rules for Teams message
+/// bodies. Nodes live in one `Vec` and point at each other by index, so nesting of any depth
+/// never recurses here.
+namespace teams.core
+
+pub struct Attr {
+    pub name: str
+    pub value: str
+}
+
+/// An element, or a text node when `tag` is empty. Node 0 is the fragment's root.
+pub struct Node {
+    pub tag: str
+    pub text: str = ""
+    pub attrs: Vec<Attr> = []
+    pub parent: u64 = 0
+    pub children: Vec<u64> = []
+}
+
+pub struct Dom {
+    pub nodes: Vec<Node>
+}
+
+const VOID_ELEMENTS: [str; 14] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
+]
+/// Elements whose start closes an open `<p>`, as in a browser.
+const CLOSES_PARAGRAPH: [str; 19] = [
+    "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "hr", "blockquote", "pre", "table",
+    "figure", "section", "article", "codeblock",
+]
+
+pub fn Dom.attr(d: Dom, at: u64, name: str) -> Option<str> {
+    for a in d.nodes[at].attrs {
+        if a.name == name { return .Some(a.value.clone()) }
+    }
+    .None
+}
+
+/// All text below `at`, in document order.
+pub fn Dom.raw_text(d: Dom, at: u64) -> str {
+    let out = ""
+    let stack: Vec<u64> = [at]
+    while (try stack.pop()).ok() is .Some(ix) {
+        out.push(d.nodes[ix].text)
+        let kids = d.nodes[ix].children.len()
+        for back in 0..kids { stack.push(d.nodes[ix].children[kids - 1 - back]) }
+    }
+    out
+}
+
+priv fn is_space(b: u8) -> bool { b == 32 || (b >= 9 && b <= 13) }
+
+priv fn is_letter(b: u8) -> bool { (b >= 65 && b <= 90) || (b >= 97 && b <= 122) }
+
+priv fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        out.push_byte(if b >= 65 && b <= 90 { b + 32 } else { b })
+    }
+    // Only ASCII letters changed, so this is still valid UTF-8.
+    out.to_str() ?? ""
+}
+
+priv fn in_list(list: [str], name: str) -> bool {
+    for item in list { if item == name { return true } }
+    false
+}
+
+priv fn add_node(mut d: Dom, parent: u64, move node: Node) -> u64 {
+    let at = d.nodes.len()
+    d.nodes.push(move node)
+    d.nodes[at].parent = parent
+    d.nodes[parent].children.push(at)
+    at
+}
+
+/// The nearest open element with one of `names`, not looking past one of `walls`.
+priv fn open_ancestor(d: Dom, from: u64, names: [str], walls: [str]) -> Option<u64> {
+    let at = from
+    while at != 0 {
+        if in_list(names, d.nodes[at].tag) { return .Some(at) }
+        if in_list(walls, d.nodes[at].tag) { return .None }
+        at = d.nodes[at].parent
+    }
+    .None
+}
+
+/// Where a new `tag` goes once the elements it ends are closed.
+priv fn parent_for(d: Dom, open: u64, tag: str) -> u64 {
+    let at = open
+    if in_list(CLOSES_PARAGRAPH, tag) {
+        if open_ancestor(d, at, ["p"], ["table", "td", "th", "blockquote", "li", "div"]) is .Some(p) {
+            at = d.nodes[p].parent
+        }
+    }
+    let closed: Option<u64> = match tag {
+        "li" => open_ancestor(d, at, ["li"], ["ul", "ol", "table"])
+        "td" | "th" => open_ancestor(d, at, ["td", "th"], ["tr", "table"])
+        "tr" => open_ancestor(d, at, ["tr"], ["table"])
+        "tbody" | "thead" | "tfoot" => open_ancestor(d, at, ["tbody", "thead", "tfoot"], ["table"])
+        _ => .None
+    }
+    if closed is .Some(old) { at = d.nodes[old].parent }
+    at
+}
+
+pub fn parse_html(source: str) -> Dom {
+    let d = Dom { nodes: [Node { tag: "#root" }] }
+    let n = source.len()
+    let open: u64 = 0
+    let at: u64 = 0
+    while at < n {
+        if source.byte(at) != '<' {
+            let end = source.find_from("<", at) ?? n
+            let raw: str = source[at..end].clone()
+            let text: str = html.decode_entities(raw).clone()
+            let _ = add_node(mut d, open, Node { tag: "", text })
+            at = end
+            continue
+        }
+        if source[at..n].starts_with("<!--") {
+            let end = source.find_from("-->", at + 4) ?? n
+            at = std.num.min(n, end + 3)
+            continue
+        }
+        let closing = at + 1 < n && source.byte(at + 1) == '/'
+        let name_at = if closing { at + 2 } else { at + 1 }
+        if name_at >= n || !is_letter(source.byte(name_at)) {
+            if closing || (name_at < n && (source.byte(name_at) == '!' || source.byte(name_at) == '?')) {
+                at = std.num.min(n, (source.find_from(">", at) ?? n) + 1)
+            } else {
+                let _ = add_node(mut d, open, Node { tag: "", text: "<" })
+                at += 1
+            }
+            continue
+        }
+        let name_end = name_at
+        while name_end < n && !is_space(source.byte(name_end)) && source.byte(name_end) != '>' && source.byte(name_end) != '/' {
+            name_end += 1
+        }
+        let tag = lower(source[name_at..name_end])
+        let (attrs, after) = parse_attrs(source, name_end)
+        at = after
+        if closing {
+            // An end tag without its start tag is ignored; one that skips others closes them too.
+            if open_ancestor(d, open, [tag], ["#none"]) is .Some(old) { open = d.nodes[old].parent }
+            continue
+        }
+        let parent = parent_for(d, open, tag)
+        open = parent
+        let node = add_node(mut d, parent, Node { tag: tag.clone(), attrs: move attrs })
+        if in_list(VOID_ELEMENTS, tag) { continue }
+        if tag == "script" || tag == "style" {
+            at = source.find_from("</", at) ?? n
+        }
+        open = node
+    }
+    d
+}
+
+/// Reads attributes from `from` up to and past the tag's `>`.
+priv fn parse_attrs(source: str, from: u64) -> (Vec<Attr>, u64) {
+    let attrs: Vec<Attr> = []
+    let n = source.len()
+    let at = from
+    while at < n {
+        let b = source.byte(at)
+        if b == '>' { return (move attrs, at + 1) }
+        if is_space(b) || b == '/' { at += 1; continue }
+        let start = at
+        while at < n && !is_space(source.byte(at)) && source.byte(at) != '=' && source.byte(at) != '>' && (source.byte(at) != '/' || at == start) {
+            at += 1
+        }
+        // A lone `=` would otherwise never advance.
+        if at == start { at += 1 }
+        let name = lower(source[start..at])
+        while at < n && is_space(source.byte(at)) { at += 1 }
+        let value = ""
+        if at < n && source.byte(at) == '=' {
+            at += 1
+            while at < n && is_space(source.byte(at)) { at += 1 }
+            if at < n && (source.byte(at) == '"' || source.byte(at) == '\'') {
+                let quote = if source.byte(at) == '"' { "\"" } else { "'" }
+                let end = source.find_from(quote, at + 1) ?? n
+                value = source[at + 1..end].clone()
+                at = std.num.min(n, end + 1)
+            } else {
+                let value_at = at
+                while at < n && !is_space(source.byte(at)) && source.byte(at) != '>' { at += 1 }
+                value = source[value_at..at].clone()
+            }
+        }
+        attrs.push(Attr { name, value: html.decode_entities_in(value, .Attribute).clone() })
+    }
+    (move attrs, n)
+}

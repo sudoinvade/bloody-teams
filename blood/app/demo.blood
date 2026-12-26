@@ -1,0 +1,106 @@
+/// Sample content: made-up people and chats, the same ones as in `crates/ui/state/src/demo.rs`.
+/// Never put anything from a real account here.
+namespace teams.app
+
+const ME: str = "demo-me"
+const ME_NAME: str = "Dana Demo"
+const FIRST_CHAT: str = "demo-chat-release"
+const MUTED_PREFIX: str = "demo-chat-muted-"
+const MINUTE_MS: i64 = 60_000
+
+struct DemoChat {
+    id: str, kind: str, title: str
+    days_ago: i64
+    /// Since midnight, local time.
+    minute: i64
+    unread: bool, deleted: bool
+    sender_id: str, sender: str, preview: str
+}
+
+struct DemoMessage {
+    chat: str, id: str, sender_id: str, sender: str
+    days_ago: i64, minute: i64
+    edited: bool, reactions: str, html: str
+}
+
+const DEMO_CHATS: [DemoChat; 24] = [
+    DemoChat { id: "demo-chat-wiki-bot", kind: "oneOnOne", title: "Wiki Bot", days_ago: 0, minute: 825, unread: true, deleted: false, sender_id: "", sender: "Wiki Bot", preview: "Mara Lindqvist edited your page" },
+    DemoChat { id: "demo-chat-mara", kind: "oneOnOne", title: "Mara Lindqvist", days_ago: 0, minute: 818, unread: false, deleted: false, sender_id: "demo-mara", sender: "Mara Lindqvist", preview: "Let's sync live, here is the meeting: Join the Teams meeting" },
+    DemoChat { id: "demo-chat-release", kind: "group", title: "Release planning", days_ago: 0, minute: 832, unread: false, deleted: false, sender_id: "demo-lea", sender: "Lea Schneider", preview: "1. Freeze the branch 2. Tag the release 3. Publish the notes" },
+    DemoChat { id: "demo-chat-customer-1", kind: "group", title: "Customer North - Operations", days_ago: 0, minute: 770, unread: true, deleted: false, sender_id: "demo-lea", sender: "Lea Schneider", preview: "Access is enabled now" },
+    DemoChat { id: "demo-chat-customer-2", kind: "group", title: "Customer South - Rollout", days_ago: 0, minute: 545, unread: true, deleted: false, sender_id: "demo-jonas", sender: "Jonas Ortega", preview: "Meeting is set for Friday" },
+    DemoChat { id: "demo-chat-customer-3", kind: "group", title: "Customer West - Support", days_ago: 1, minute: 960, unread: false, deleted: false, sender_id: "demo-tobias", sender: "Tobias Klein", preview: "Ticket is closed" },
+    DemoChat { id: "demo-chat-customer-4", kind: "group", title: "Customer East - Pilot", days_ago: 3, minute: 600, unread: false, deleted: false, sender_id: "demo-me", sender: "Dana Demo", preview: "I'll send the documents" },
+    DemoChat { id: "demo-chat-atlas", kind: "group", title: "Atlas core team", days_ago: 0, minute: 792, unread: true, deleted: false, sender_id: "demo-priya", sender: "Priya Nair", preview: "Who is taking the review?" },
+    DemoChat { id: "demo-chat-echo", kind: "oneOnOne", title: "Echo", days_ago: 0, minute: 680, unread: false, deleted: false, sender_id: "", sender: "", preview: "Recording is ready" },
+    DemoChat { id: "demo-chat-notes", kind: "oneOnOne", title: "Dana Demo (You)", days_ago: 0, minute: 500, unread: false, deleted: false, sender_id: "demo-me", sender: "Dana Demo", preview: "Release notes draft" },
+    DemoChat { id: "demo-chat-jonas", kind: "oneOnOne", title: "Jonas Ortega", days_ago: 0, minute: 662, unread: false, deleted: false, sender_id: "demo-me", sender: "Dana Demo", preview: "Thanks, it's merged" },
+    DemoChat { id: "demo-chat-priya", kind: "oneOnOne", title: "Priya Nair", days_ago: 0, minute: 647, unread: false, deleted: false, sender_id: "demo-priya", sender: "Priya Nair", preview: "Yes, here is the screenshot:" },
+    DemoChat { id: "demo-chat-tobias", kind: "oneOnOne", title: "Tobias Klein", days_ago: 2, minute: 570, unread: false, deleted: false, sender_id: "demo-me", sender: "Dana Demo", preview: "Forwarded a message" },
+    DemoChat { id: "demo-chat-allhands", kind: "group", title: "All-hands announcements", days_ago: 0, minute: 540, unread: true, deleted: false, sender_id: "demo-lea", sender: "Lea Schneider", preview: "Dana please read the new vacation policy before Friday." },
+    DemoChat { id: "demo-chat-design", kind: "group", title: "Design review", days_ago: 2, minute: 900, unread: false, deleted: true, sender_id: "demo-mara", sender: "Mara Lindqvist", preview: "alt" },
+    DemoChat { id: "demo-chat-quarterly", kind: "group", title: "Quarterly numbers, finance review and planning 2027", days_ago: 4, minute: 660, unread: false, deleted: false, sender_id: "demo-lea", sender: "Lea Schneider", preview: "Draft attached" },
+    DemoChat { id: "demo-chat-meeting-standup", kind: "meeting", title: "Daily standup", days_ago: 0, minute: 592, unread: true, deleted: false, sender_id: "demo-priya", sender: "Priya Nair", preview: "I will quickly fix the comments and then push the final version before the review starts." },
+    DemoChat { id: "demo-chat-meeting-retro", kind: "meeting", title: "Sprint retrospective", days_ago: 3, minute: 930, unread: false, deleted: false, sender_id: "demo-mara", sender: "Mara Lindqvist", preview: "Notes are in the wiki" },
+    DemoChat { id: "demo-chat-muted-lunch", kind: "group", title: "Lunch crew", days_ago: 0, minute: 725, unread: true, deleted: false, sender_id: "demo-jonas", sender: "Jonas Ortega", preview: "📷 GIF" },
+    DemoChat { id: "demo-chat-muted-offsite", kind: "group", title: "Team offsite 2027", days_ago: 1, minute: 980, unread: false, deleted: false, sender_id: "demo-lea", sender: "Lea Schneider", preview: "Voting closes tomorrow" },
+    DemoChat { id: "demo-chat-muted-kudos", kind: "group", title: "Kudos corner", days_ago: 2, minute: 600, unread: false, deleted: false, sender_id: "demo-mara", sender: "Mara Lindqvist", preview: "Thanks for the release! 😂" },
+    DemoChat { id: "demo-chat-muted-bikes", kind: "group", title: "Bike to work", days_ago: 4, minute: 495, unread: false, deleted: false, sender_id: "demo-tobias", sender: "Tobias Klein", preview: "Sent a file" },
+    DemoChat { id: "demo-chat-muted-book", kind: "group", title: "Book club", days_ago: 6, minute: 1180, unread: false, deleted: false, sender_id: "demo-priya", sender: "Priya Nair", preview: "Sent a card" },
+    DemoChat { id: "demo-chat-muted-games", kind: "group", title: "Board game night", days_ago: 9, minute: 1080, unread: false, deleted: false, sender_id: "demo-jonas", sender: "Jonas Ortega", preview: "Who brings the snacks?" },
+]
+
+const DEMO_MESSAGES: [DemoMessage; 22] = [
+    DemoMessage { chat: "demo-chat-release", id: "m1", sender_id: "demo-mara", sender: "Mara Lindqvist", days_ago: 1, minute: 980, edited: false, reactions: "", html: "<p>Release candidate is on staging. Can someone run the regression suite?</p>" },
+    DemoMessage { chat: "demo-chat-release", id: "m2", sender_id: "demo-mara", sender: "Mara Lindqvist", days_ago: 1, minute: 982, edited: false, reactions: "👍 3", html: "<p>Checklist lives in <a href=\"https://example.com/checklist\">release checklist</a>.</p>" },
+    DemoMessage { chat: "demo-chat-release", id: "m3", sender_id: "demo-me", sender: "Dana Demo", days_ago: 0, minute: 542, edited: false, reactions: "🎉 2", html: "<p>I'll take the changelog.</p>" },
+    DemoMessage { chat: "demo-chat-release", id: "m4", sender_id: "demo-jonas", sender: "Jonas Ortega", days_ago: 0, minute: 614, edited: false, reactions: "", html: "<p><at id=\"0\">Mara Lindqvist</at> can you take a quick look at this? It runs before <code>cargo test</code>.</p><pre><code class=\"language-rust\">// only release branches\nfn freeze(branch: &amp;str) -&gt; bool {\n    branch.starts_with(\"release/\")\n}</code></pre>" },
+    DemoMessage { chat: "demo-chat-release", id: "m5", sender_id: "demo-mara", sender: "Mara Lindqvist", days_ago: 0, minute: 631, edited: true, reactions: "❤ 2", html: "<blockquote itemscope=\"\" itemtype=\"http://schema.skype.com/Reply\" itemid=\"m4\"><strong itemprop=\"mri\">Jonas Ortega</strong><p itemprop=\"preview\">can you take a quick look at this?</p></blockquote><p>Looks good. Small thing: the name could say what it checks.</p>" },
+    DemoMessage { chat: "demo-chat-release", id: "m5b", sender_id: "demo-mara", sender: "Mara Lindqvist", days_ago: 0, minute: 640, edited: false, reactions: "", html: "<p>Rollout for Friday:</p><ul><li>Freeze the release branch</li><li>Run the smoke tests on staging, then post the results in the channel</li><li>Ship<ul><li>Windows installer</li><li>Linux <code>.AppImage</code></li></ul></li></ul><p>Order:</p><ol><li>Tag</li><li>Build</li><li>Announce</li></ol>" },
+    DemoMessage { chat: "demo-chat-release", id: "m5c", sender_id: "demo-jonas", sender: "Jonas Ortega", days_ago: 0, minute: 665, edited: false, reactions: "", html: "<h2>Release notes 0.2</h2><p>The <s>old sync path</s> <u>is gone</u>.</p><table><thead><tr><th>Area</th><th>Owner</th></tr></thead><tbody><tr><td>Sync</td><td>Priya</td></tr><tr><td>Render</td><td>Jonas</td></tr></tbody></table><hr><blockquote>Measure twice, cut once.</blockquote><p><span style=\"background-color: rgb(255, 255, 0)\">Important:</span> <span style=\"color: #c00000\">backup first</span>.</p><p style=\"margin-left:40px;\">Then <span style=\"color:#1E53A3;\">sync</span> <span style=\"background-color:#82CDA8;\">once</span>.</p><pre class=\"language-plaintext skipProofing\" spellcheck=\"false\"><code>backup --all<br>sync --once</code></pre>" },
+    DemoMessage { chat: "demo-chat-release", id: "m5d", sender_id: "demo-priya", sender: "Priya Nair", days_ago: 0, minute: 740, edited: false, reactions: "", html: "<p>FYI, the customer asked for this.</p><blockquote itemscope=\"\" itemtype=\"http://schema.skype.com/Forward\" itemid=\"1790000000000\"><strong>Tobias Klein</strong><p>Can we move the freeze to Thursday? The customer demo is on Friday morning.</p></blockquote>" },
+    DemoMessage { chat: "demo-chat-release", id: "m6", sender_id: "demo-me", sender: "Dana Demo", days_ago: 0, minute: 815, edited: false, reactions: "", html: "<p>Thanks, renamed 😊 <strong>Tagging</strong> now 🚀</p>" },
+    DemoMessage { chat: "demo-chat-release", id: "m7", sender_id: "demo-me", sender: "Dana Demo", days_ago: 0, minute: 816, edited: false, reactions: "👍 5   ❤ 2   🎉 1", html: "<p>Build 42 is green, see <a href=\"https://example.com/build/42\">pipeline</a>.</p>" },
+    DemoMessage { chat: "demo-chat-release", id: "m8", sender_id: "demo-jonas", sender: "Jonas Ortega", days_ago: 0, minute: 820, edited: false, reactions: "", html: "<p>Formula check: H<sub>2</sub>O and x<sup>2</sup> + y<sup>2</sup>. <span style=\"font-size:xx-small;\">Small print, reviewed by <at id=\"0\">Mara Lindqvist</at>.</span> <span style=\"font-size:x-large;\">Big news:</span> the <span style=\"font-size:x-large;\"><a href=\"https://example.com/notes\">release notes</a></span> are out.</p>" },
+    DemoMessage { chat: "demo-chat-release", id: "french-message", sender_id: "demo-lea", sender: "Lea Schneider", days_ago: 0, minute: 827, edited: false, reactions: "", html: "<p>Bonjour à tous, la <strong>version 0.2</strong> est prête. Pouvez-vous vérifier la liste de contrôle avant vendredi ?</p>" },
+    DemoMessage { chat: "demo-chat-release", id: "spanish-message", sender_id: "demo-jonas", sender: "Jonas Ortega", days_ago: 0, minute: 829, edited: false, reactions: "", html: "<p>Gracias por el aviso. Probaré la compilación esta tarde y os diré si algo falla.</p>" },
+    DemoMessage { chat: "demo-chat-release", id: "m11b", sender_id: "demo-me", sender: "Dana Demo", days_ago: 0, minute: 831, edited: false, reactions: "", html: "<blockquote itemscope=\"\" itemtype=\"http://schema.skype.com/Reply\" itemid=\"m8\"><strong itemprop=\"mri\">Jonas Ortega</strong><p itemprop=\"preview\">Big news: the release notes are out.</p></blockquote><p>Got it, checking the links now.</p>" },
+    DemoMessage { chat: "demo-chat-release", id: "m12", sender_id: "demo-lea", sender: "Lea Schneider", days_ago: 0, minute: 832, edited: false, reactions: "", html: "<p><strong>1. Freeze the branch</strong></p><p><strong>2. Tag the release</strong></p><p>3. Publish the notes</p>" },
+    DemoMessage { chat: "demo-chat-atlas", id: "u1", sender_id: "demo-me", sender: "Dana Demo", days_ago: 1, minute: 1025, edited: false, reactions: "", html: "<p>Can you enable access for North?</p>" },
+    DemoMessage { chat: "demo-chat-atlas", id: "u2", sender_id: "demo-mara", sender: "Mara Lindqvist", days_ago: 1, minute: 1040, edited: false, reactions: "", html: "<p>I'll check with IT.</p>" },
+    DemoMessage { chat: "demo-chat-atlas", id: "u2-review", sender_id: "demo-me", sender: "Dana Demo", days_ago: 1, minute: 1050, edited: false, reactions: "", html: "<p>Thanks. The access review is due on Friday.</p>" },
+    DemoMessage { chat: "demo-chat-atlas", id: "u3", sender_id: "demo-lea", sender: "Lea Schneider", days_ago: 0, minute: 760, edited: false, reactions: "", html: "<p>Good morning, access is ready.</p>" },
+    DemoMessage { chat: "demo-chat-atlas", id: "u4", sender_id: "demo-lea", sender: "Lea Schneider", days_ago: 0, minute: 761, edited: false, reactions: "", html: "<p>Sign in with your company ID, no password needed.</p>" },
+    DemoMessage { chat: "demo-chat-atlas", id: "u5", sender_id: "demo-lea", sender: "Lea Schneider", days_ago: 0, minute: 770, edited: false, reactions: "", html: "<p>Access is enabled now</p>" },
+    DemoMessage { chat: "demo-chat-atlas", id: "u6", sender_id: "demo-priya", sender: "Priya Nair", days_ago: 0, minute: 792, edited: false, reactions: "", html: "<blockquote itemscope=\"\" itemtype=\"http://schema.skype.com/Reply\" itemid=\"u2-review\"><strong itemprop=\"mri\">Dana Demo</strong><p itemprop=\"preview\">Thanks. The access review is due on Friday.</p></blockquote><p>Who is taking the review?</p>" },
+]
+
+fn fill_demo(now: i64, zone: i64) needs { sql.Db } fails { sql.Error } {
+    let midnight = day_of(now, zone) * DAY_MS - zone * 1000
+    for chat in DEMO_CHATS {
+        let at = midnight - chat.days_ago * DAY_MS + chat.minute * MINUTE_MS
+        teams.store.upsert_chat(teams.store.Chat {
+            id: chat.id.clone(), kind: chat.kind, title: chat.title, last_message_at: at
+            unread: chat.unread, muted: chat.id.starts_with(MUTED_PREFIX), last_message_preview: chat.preview.clone()
+            last_message_sender_id: chat.sender_id.clone(), last_message_sender_name: chat.sender.clone(), last_message_deleted: chat.deleted
+        })?
+        if has_messages(chat.id) { continue }
+        teams.store.upsert_message(teams.store.Message {
+            conversation_id: chat.id, message_id: "${chat.id}-last", sender_id: chat.sender_id, sender_name: chat.sender
+            created_at: at, deleted: chat.deleted, body_html: "<p>${teams.core.escape_html(chat.preview)}</p>"
+        })?
+    }
+    for m in DEMO_MESSAGES {
+        let at = midnight - m.days_ago * DAY_MS + m.minute * MINUTE_MS
+        teams.store.upsert_message(teams.store.Message {
+            conversation_id: m.chat, message_id: m.id, sender_id: m.sender_id, sender_name: m.sender
+            created_at: at, edited_at: if m.edited { .Some(at + MINUTE_MS) } else { .None }
+            body_html: m.html, reactions: m.reactions
+        })?
+    }
+}
+
+priv fn has_messages(chat: str) -> bool {
+    for m in DEMO_MESSAGES { if m.chat == chat { return true } }
+    false
+}

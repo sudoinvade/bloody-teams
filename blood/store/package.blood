@@ -1,0 +1,12 @@
+/// `teams.store`: the local cache of chats and messages in SQLite.
+/// Ported from `crates/store`.
+Package {
+    name: "teams.store"
+    caps: [.Clock]
+    test_caps: [.Clock, .Fs, .Stdio]
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "teams.core" }
+    ]
+    test_deps: [Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }]
+}

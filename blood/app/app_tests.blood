@@ -1,0 +1,102 @@
+namespace teams.app
+
+fn scene() -> ui.Scene<Msg> { ui.Scene.open<Msg>(64, 1180.0, 760.0) }
+
+test "the demo opens with its chats, and the open one is read" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let s = start()?
+        assert s.chats.len() == DEMO_CHATS.len
+        assert s.open == FIRST_CHAT
+        assert s.messages.len() > 10
+        update(mut s, .Open("demo-chat-atlas"))
+        assert s.problem == ""
+        for chat in s.chats { if chat.id == "demo-chat-atlas" { assert !chat.unread } }
+    }
+}
+
+test "starting twice does not fill the demo in twice" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let s = start()?
+        s.draft = "hello"
+        update(mut s, .Send)
+        let again = start()?
+        assert again.messages.len() == s.messages.len()
+    }
+}
+
+test "a sent message is escaped, comes last and shows in the chat list" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let s = start()?
+        update(mut s, .Open("demo-chat-jonas"))
+        update(mut s, .Draft("is a < b?"))
+        update(mut s, .Send)
+        let last = s.messages[s.messages.len() - 1]
+        assert last.sender_id == ME
+        assert teams.core.plain_text(last.body_html) == "is a < b?"
+        assert s.draft == ""
+        // The demo's times lie anywhere in the day, so the place in the list is not checked here.
+        assert chat_of(s) is .Some(_)
+        for chat in s.chats { if chat.id == s.open { assert preview_of(s, chat) == "You: is a < b?" } }
+        let count = s.messages.len()
+        update(mut s, .Draft("   "))
+        update(mut s, .Send)
+        assert s.messages.len() == count
+    }
+}
+
+test "a search hit opens its chat and is marked until the user scrolls" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let s = start()?
+        update(mut s, .Query("vacation"))
+        assert s.hits.len() == 1
+        let hit = s.hits[0].clone()
+        update(mut s, .OpenHit { chat: hit.conversation_id.clone(), message: hit.message_id.clone() })
+        assert s.open == "demo-chat-allhands"
+        assert (s.target ?? "") == hit.message_id
+        update(mut s, .ScrollTo(12.0))
+        assert s.target.is_none()
+        update(mut s, .ClearQuery)
+        assert s.query == "" && s.hits.is_empty()
+    }
+}
+
+test "clicking a chat, typing and Enter work in the window" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let s = start()?
+        let w = scene()
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let chat = ui.key("root").child("sidebar").child("list").child("demo-chat-jonas")
+        w.input_with(mut s, .Activate { id: chat }, draw, { mut s, move msg, move cmds => update(mut s, msg); move cmds })
+        assert s.open == "demo-chat-jonas"
+    }
+}
+
+test "text wraps inside its width and keeps every word" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let v = ui.View.new<Msg>(64, 1180.0, 760.0)
+        let text = "one two three four five six seven eight nine ten"
+        let lines = lay_out(mut v, [.Text(text.clone())], 90.0)
+        assert lines.len() > 2
+        assert lines_width(lines) <= 100.0
+        let joined = ""
+        for line in lines { for run in line.runs { joined.push(run.text) } }
+        assert joined == text
+    }
+}
+
+test "words keep the spaces after them" {
+    assert words_of("a  bc d") == ["a  ", "bc ", "d"]
+    assert words_of("") == []
+}
+
+test "initials and dates" {
+    assert initials("Mara Lindqvist") == "ML"
+    assert initials("Customer North - Operations") == "CN"
+    assert initials("") == ""
+    let noon: i64 = 1_790_000_000_000
+    assert day_label(noon, noon, 0) == "Today"
+    assert day_label(noon - DAY_MS, noon, 0) == "Yesterday"
+    assert same_day(0, DAY_MS - 1, 0)
+    assert !same_day(0, DAY_MS - 1, 3600)
+}

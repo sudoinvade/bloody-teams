@@ -1,0 +1,12 @@
+/// Bloody Teams with the demo account. Everything lives in memory and is gone when it closes.
+namespace teams.app
+
+pub fn main() -> u8 fails { sql.Error } {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, ui.WindowHost } {
+        let state = start()?
+        ui.run("Bloody Teams", 1180.0, 760.0, move state, draw, { mut s, move msg, move cmds =>
+            update(mut s, msg)
+            move cmds
+        })
+    }
+}

@@ -1,0 +1,148 @@
+/// What the window shows, and what a click or a key does to it.
+namespace teams.app
+
+const PAGE: i64 = 50
+const MAX_HITS: i64 = 30
+const DAY_MS: i64 = 86_400_000
+
+@derive(Eq, Show)
+enum Msg {
+    Open(str)
+    OpenHit { chat: str, message: str }
+    Draft(str)
+    Query(str)
+    ClearQuery
+    Send
+    /// How far the conversation is scrolled up from its newest message.
+    ScrollTo(f32)
+}
+
+struct State {
+    me: str = ME
+    me_name: str = ME_NAME
+    chats: Vec<teams.store.Chat> = []
+    messages: Vec<teams.store.Message> = []
+    open: str = ""
+    draft: str = ""
+    query: str = ""
+    hits: Vec<teams.store.Hit> = []
+    back: f32 = 0.0
+    /// The search hit the conversation shows and marks.
+    target: Option<str> = .None
+    now: i64 = 0
+    /// Seconds east of UTC.
+    zone: i64 = 0
+    problem: str = ""
+    sent: u64 = 0
+}
+
+fn start() -> State needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = std.time.wall_ns()
+    // Without a known zone the times are UTC, which beats not starting.
+    let zone = std.sys.Clock.zone_offset(std.time.Timestamp { ns: now }) ?? 0
+    teams.store.migrate()?
+    let s = State { now: now / 1_000_000, zone }
+    if teams.store.chats()?.is_empty() { fill_demo(s.now, zone)? }
+    s.chats = teams.store.chats()?
+    open_chat(mut s, FIRST_CHAT)?
+    s
+}
+
+fn update(mut s: State, msg: Msg) needs { sql.Db, std.sys.Clock } {
+    s.now = std.time.wall_ns() / 1_000_000
+    s.problem = try { apply(mut s, msg)?; "" } catch { _ => "The local database did not answer. Try again." }
+}
+
+priv fn apply(mut s: State, msg: Msg) needs { sql.Db } fails { sql.Error } {
+    match msg {
+        .Open(id) => open_chat(mut s, id)?
+        .OpenHit { chat, message } => {
+            open_chat(mut s, chat)?
+            s.target = .Some(message.clone())
+        }
+        .Draft(text) => s.draft = text.clone()
+        .Query(text) => {
+            s.query = text.clone()
+            s.hits = teams.store.search(text, MAX_HITS)?
+        }
+        .ClearQuery => {
+            s.query = ""
+            s.hits = []
+        }
+        .Send => send(mut s)?
+        .ScrollTo(back) => {
+            s.back = back
+            s.target = .None
+        }
+    }
+}
+
+priv fn open_chat(mut s: State, id: str) needs { sql.Db } fails { sql.Error } {
+    let messages = teams.store.messages(id, PAGE)?
+    teams.store.mark_read(id)?
+    s.messages = messages
+    s.chats = teams.store.chats()?
+    if s.open != id { s.draft = "" }
+    s.open = id.clone()
+    s.back = 0.0
+    s.target = .None
+}
+
+priv fn send(mut s: State) needs { sql.Db } fails { sql.Error } {
+    let .Some(html) = teams.core.text_to_html(s.draft) else { return }
+    s.sent += 1
+    // Always after the newest message, also when that one is dated ahead of this clock.
+    let newest = if s.messages.is_empty() { 0 } else { s.messages[s.messages.len() - 1].created_at }
+    let at = std.num.max(s.now, newest + 1)
+    teams.store.send(teams.store.Message {
+        conversation_id: s.open.clone(), message_id: "local-$at-${s.sent}"
+        sender_id: s.me.clone(), sender_name: s.me_name.clone(), created_at: at, body_html: html
+    })?
+    s.draft = ""
+    open_chat(mut s, s.open.clone())?
+}
+
+fn chat_of(s: State) -> Option<teams.store.Chat> {
+    for chat in s.chats { if chat.id == s.open { return .Some(chat.clone()) } }
+    .None
+}
+
+priv fn day_of(ms: i64, zone: i64) -> i64 { (ms + zone * 1000).div_floor(DAY_MS) }
+
+priv fn civil(ms: i64, zone: i64) -> std.time.DateTime {
+    std.time.at_offset(std.time.Timestamp { ns: ms * 1_000_000 }, zone)
+}
+
+fn time_label(ms: i64, zone: i64) -> str { std.time.format_civil(civil(ms, zone), "%H:%M") }
+
+/// "Today", "Yesterday", or the date.
+fn day_label(ms: i64, now: i64, zone: i64) -> str {
+    let ago = day_of(now, zone) - day_of(ms, zone)
+    if ago == 0 { return "Today" }
+    if ago == 1 { return "Yesterday" }
+    std.time.format_civil(civil(ms, zone), "%A, %d %B")
+}
+
+/// The time today, the date before that.
+fn short_label(ms: i64, now: i64, zone: i64) -> str {
+    if day_of(now, zone) == day_of(ms, zone) { return time_label(ms, zone) }
+    std.time.format_civil(civil(ms, zone), "%d/%m")
+}
+
+fn same_day(a: i64, b: i64, zone: i64) -> bool { day_of(a, zone) == day_of(b, zone) }
+
+fn initials(name: str) -> str {
+    let out = ""
+    let count: u64 = 0
+    for word in name.split(" ") {
+        for c in word.chars() {
+            if std.text.is_alphanumeric(c) {
+                std.text.push_char(mut out, c)
+                count += 1
+            }
+            break
+        }
+        if count == 2 { break }
+    }
+    out
+}

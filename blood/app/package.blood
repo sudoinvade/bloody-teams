@@ -1,0 +1,13 @@
+/// `teams.app`: the window, with the demo account.
+Package {
+    name: "teams.app"
+    entry: "teams.app.main"
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "teams.core" }
+        Dep { name: "teams.store", caps: [.Clock] }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+    ]
+}

@@ -1,0 +1,7 @@
+/// `teams.core`: Teams message HTML to spans and plain text, and text to message HTML.
+/// Ported from `crates/core/src/spans.rs` and `crates/store/src/text.rs`. No host access.
+Package {
+    name: "teams.core"
+    caps: []
+    deps: [Dep { name: "html", source: .Blood }]
+}

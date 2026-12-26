@@ -1,0 +1,549 @@
+/// Message HTML to formatted spans, as `crates/core/src/spans.rs` does it.
+/// Not ported yet: merged table cells, custom emoji pictures, video thumbnails.
+namespace teams.core
+
+@derive(Copy, Eq, Show)
+pub enum FontSize { Small, Large, Hidden, Pixels(u32) }
+
+@derive(Copy, Eq, Show)
+pub enum Align { Left, Center, Right }
+
+@derive(Eq, Show)
+pub enum Span {
+    Text(str)
+    Bold(Vec<Span>)
+    Italic(Vec<Span>)
+    Code(str)
+    CodeBlock { language: Option<str>, code: str }
+    Link { url: str, children: Vec<Span> }
+    Mention { name: str, id: Option<str> }
+    Strike(Vec<Span>)
+    Superscript(Vec<Span>)
+    Subscript(Vec<Span>)
+    Sized { size: FontSize, children: Vec<Span> }
+    Underline(Vec<Span>)
+    Colored { color: Option<u32>, background: Option<u32>, children: Vec<Span> }
+    Heading { level: u32, children: Vec<Span> }
+    LineBreak
+    Rule
+    List { ordered: bool, start: u32, items: Vec<Vec<Span>> }
+    /// `aligns` is empty when every column is left-aligned.
+    Table { header_rows: u64, aligns: Vec<Align>, rows: Vec<Vec<Vec<Span>>> }
+    Image { url: str }
+    Quote { message_id: Option<str>, children: Vec<Span> }
+    BlockQuote(Vec<Span>)
+    Indent { level: u32, children: Vec<Span> }
+}
+
+const BLOCK_ELEMENTS: [str; 17] = [
+    "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "ul", "ol", "hr", "blockquote", "pre", "codeblock",
+    "table", "figure",
+]
+const SKIPPED_ELEMENTS: [str; 4] = ["script", "style", "attachment", "head"]
+const INDENTED_ELEMENTS: [str; 8] = ["p", "div", "h1", "h2", "h3", "h4", "h5", "h6"]
+const CODE_BLOCK_ITEMTYPE: str = "http://schema.skype.com/CodeBlockEditor"
+const MARK_BACKGROUND: u32 = 0xffff00
+const MAX_HEADING_LEVEL: u32 = 3
+const MAX_CONSECUTIVE_BREAKS: u64 = 2
+const INDENT_STEP_PIXELS: f64 = 40.0
+const MAX_INDENT_LEVEL: f64 = 8.0
+/// How deep elements nest before the rest becomes plain text. The conversion recurses per level.
+const MAX_NESTING: u64 = 64
+
+pub fn html_to_spans(source: str) -> Vec<Span> {
+    let d = parse_html(source)
+    tidy(convert_children(d, 0, 0), true)
+}
+
+/// Whether the span starts a line of its own.
+pub fn Span.is_block(s: Span) -> bool {
+    s is .CodeBlock { .. } | .Rule | .List { .. } | .Table { .. } | .Heading { .. } | .Quote { .. } | .BlockQuote(_) | .Indent { .. } | .Image { .. }
+}
+
+priv fn convert_children(d: Dom, at: u64, depth: u64) -> Vec<Span> {
+    let spans: Vec<Span> = []
+    let break_pending = false
+    // A block right after a `<br>` starts on the line the `<br>` opened, as in a browser.
+    let after_br = false
+    for child in d.nodes[at].children {
+        let tag = d.nodes[child].tag.clone()
+        if tag.is_empty() {
+            let blank = d.nodes[child].text.trim().is_empty()
+            after_br = after_br && blank
+            if break_pending && blank { continue }
+            if break_pending && !spans.is_empty() { spans.push(.LineBreak) }
+            break_pending = false
+            push_text(mut spans, d.nodes[child].text)
+            continue
+        }
+        // The empty paragraph Teams puts before a code block only links it to its editor.
+        if (d.attr(child, "itemtype") ?? "") == CODE_BLOCK_ITEMTYPE && d.raw_text(child).trim().is_empty() { continue }
+        let block = in_list(BLOCK_ELEMENTS, tag)
+        if ((block && !after_br) || break_pending) && !spans.is_empty() { spans.push(.LineBreak) }
+        convert_element(d, child, depth, mut spans)
+        break_pending = block
+        after_br = tag == "br"
+    }
+    spans
+}
+
+priv fn convert_element(d: Dom, at: u64, depth: u64, mut spans: Vec<Span>) {
+    if in_list(SKIPPED_ELEMENTS, d.nodes[at].tag) { return }
+    if depth >= MAX_NESTING {
+        push_text(mut spans, d.raw_text(at))
+        return
+    }
+    if block_indent(d, at) is .Some(level) {
+        let children: Vec<Span> = []
+        convert_unindented(d, at, depth + 1, mut children)
+        spans.push(.Indent { level, children })
+    } else {
+        convert_unindented(d, at, depth + 1, mut spans)
+    }
+}
+
+priv fn block_indent(d: Dom, at: u64) -> Option<u32> {
+    if !in_list(INDENTED_ELEMENTS, d.nodes[at].tag) { return .None }
+    let .Some(margin) = style_value(d.attr(at, "style") ?? "", "margin-left") else { return .None }
+    let .Some(pixels) = pixels_of(margin) else { return .None }
+    let level = std.f64.round(pixels / INDENT_STEP_PIXELS)
+    if level < 1.0 { return .None }
+    .Some(std.num.min(level, MAX_INDENT_LEVEL).to_u32())
+}
+
+priv fn convert_unindented(d: Dom, at: u64, depth: u64, mut spans: Vec<Span>) {
+    let tag = d.nodes[at].tag.clone()
+    match tag {
+        "b" | "strong" => {
+            let weight = style_value(d.attr(at, "style") ?? "", "font-weight") ?? ""
+            let children = convert_children(d, at, depth)
+            if lower(weight) == "normal" || weight == "400" { append(mut spans, move children) } else { spans.push(.Bold(children)) }
+        }
+        "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+            let level = std.num.min((tag.byte(1) - '0').to_u32(), MAX_HEADING_LEVEL)
+            spans.push(.Heading { level, children: convert_children(d, at, depth) })
+        }
+        "i" | "em" => spans.push(.Italic(convert_children(d, at, depth)))
+        "s" | "strike" | "del" => spans.push(.Strike(convert_children(d, at, depth)))
+        "sup" => spans.push(.Superscript(convert_children(d, at, depth)))
+        "sub" => spans.push(.Subscript(convert_children(d, at, depth)))
+        "u" | "ins" => spans.push(.Underline(convert_children(d, at, depth)))
+        "span" | "font" | "mark" | "p" => append(mut spans, styled_children(d, at, depth))
+        "ul" | "ol" => spans.push(list_span(d, at, depth))
+        "table" => spans.push(table_span(d, at, depth))
+        "code" => spans.push(.Code(d.raw_text(at)))
+        "pre" | "codeblock" => spans.push(code_block(d, at))
+        "a" => {
+            let children = styled_children(d, at, depth)
+            let url = d.attr(at, "href") ?? ""
+            if url.is_empty() { append(mut spans, move children) } else { spans.push(.Link { url, children }) }
+        }
+        "at" => spans.push(.Mention { name: d.raw_text(at).trim(), id: d.attr(at, "id") })
+        "br" => spans.push(.LineBreak)
+        "hr" => spans.push(.Rule)
+        "li" => spans.push(.List { ordered: false, start: 1, items: [convert_children(d, at, depth)] })
+        "blockquote" => {
+            let children = convert_children(d, at, depth)
+            if (d.attr(at, "itemtype") ?? "").contains("schema.skype.com/Reply") {
+                spans.push(.Quote { message_id: d.attr(at, "itemid"), children })
+            } else {
+                spans.push(.BlockQuote(children))
+            }
+        }
+        "emoji" => {
+            let alt = d.attr(at, "alt") ?? ""
+            push_text(mut spans, if alt.is_empty() { d.raw_text(at) } else { alt })
+        }
+        "customemoji" => {
+            let name = d.attr(at, "alt") ?? ""
+            if !name.is_empty() { push_text(mut spans, ":$name:") }
+        }
+        "img" => {
+            if (d.attr(at, "itemtype") ?? "").contains("schema.skype.com/Emoji") {
+                push_text(mut spans, d.attr(at, "alt") ?? "")
+            } else {
+                let url = d.attr(at, "src") ?? ""
+                if !url.is_empty() { spans.push(.Image { url }) }
+            }
+        }
+        "input" => {
+            if (d.attr(at, "type") ?? "") == "checkbox" {
+                push_text(mut spans, if d.attr(at, "checked").is_some() { "☑ " } else { "☐ " })
+            }
+        }
+        _ => {
+            let children = convert_children(d, at, depth)
+            if in_list(BLOCK_ELEMENTS, tag) { drop_last_break(mut children) }
+            append(mut spans, move children)
+        }
+    }
+}
+
+priv fn append(mut spans: Vec<Span>, move more: Vec<Span>) { spans.append_move(move more) }
+
+priv fn drop_last_break(mut spans: Vec<Span>) {
+    let n = spans.len()
+    if n > 0 && spans[n - 1] is .LineBreak { spans.truncate(n - 1) }
+}
+
+priv fn push_text(mut spans: Vec<Span>, text: str) {
+    if text.is_empty() { return }
+    let n = spans.len()
+    if n > 0 && spans[n - 1] is .Text(before) {
+        let joined = "$before$text"
+        spans[n - 1] = .Text(joined)
+        return
+    }
+    spans.push(.Text(text.clone()))
+}
+
+priv fn list_span(d: Dom, at: u64, depth: u64) -> Span {
+    let items: Vec<Vec<Span>> = []
+    for child in d.nodes[at].children {
+        match d.nodes[child].tag {
+            "li" => items.push(convert_children(d, child, depth))
+            // A list directly inside a list joins the item before it.
+            "ul" | "ol" => {
+                let nested: Vec<Span> = []
+                if depth >= MAX_NESTING { push_text(mut nested, d.raw_text(child)) } else { nested.push(list_span(d, child, depth + 1)) }
+                let n = items.len()
+                if n > 0 { items[n - 1].append_move(move nested) } else if !nested.is_empty() { items.push(nested) }
+            }
+            _ => {}
+        }
+    }
+    let start = std.num.parse_u64((d.attr(at, "start") ?? "").trim()) ?? 1
+    .List { ordered: d.nodes[at].tag == "ol", start: std.num.min(start, 1_000_000u64).to_u32(), items }
+}
+
+priv fn table_span(d: Dom, at: u64, depth: u64) -> Span {
+    let rows: Vec<Vec<Vec<Span>>> = []
+    let aligns: Vec<Align> = []
+    let header_rows: u64 = 0
+    let in_header = true
+    for row in table_rows(d, at) {
+        let cells: Vec<Vec<Span>> = []
+        let all_th = true
+        for cell in d.nodes[row].children {
+            let tag = d.nodes[cell].tag.clone()
+            if tag != "td" && tag != "th" { continue }
+            if tag == "td" { all_th = false }
+            if rows.is_empty() { aligns.push(cell_align(d, cell)) }
+            cells.push(convert_children(d, cell, depth))
+        }
+        if cells.is_empty() { continue }
+        in_header = in_header && (all_th || d.nodes[d.nodes[row].parent].tag == "thead")
+        if in_header { header_rows += 1 }
+        rows.push(cells)
+    }
+    if !aligns.any({ a => a != .Left }) { aligns.clear() }
+    .Table { header_rows, aligns, rows }
+}
+
+/// The rows of this table, without those of a table in one of its cells.
+priv fn table_rows(d: Dom, at: u64) -> Vec<u64> {
+    let rows: Vec<u64> = []
+    for child in d.nodes[at].children {
+        match d.nodes[child].tag {
+            "tr" => rows.push(child)
+            "thead" | "tbody" | "tfoot" => {
+                for row in d.nodes[child].children { if d.nodes[row].tag == "tr" { rows.push(row) } }
+            }
+            _ => {}
+        }
+    }
+    rows
+}
+
+priv fn cell_align(d: Dom, at: u64) -> Align {
+    let named = style_value(d.attr(at, "style") ?? "", "text-align") ?? (d.attr(at, "align") ?? "")
+    match lower(named.trim()) { "center" => .Center, "right" => .Right, _ => .Left }
+}
+
+priv fn code_block(d: Dom, at: u64) -> Span {
+    let code = ""
+    let language: Option<str> = .None
+    let stack: Vec<u64> = [at]
+    while (try stack.pop()).ok() is .Some(ix) {
+        code.push(if d.nodes[ix].tag == "br" { "\n" } else { d.nodes[ix].text.clone() })
+        if language.is_none() { language = language_of(d.attr(ix, "class") ?? "") }
+        let kids = d.nodes[ix].children.len()
+        for back in 0..kids { stack.push(d.nodes[ix].children[kids - 1 - back]) }
+    }
+    if language is .Some(name) && name == "plaintext" { language = .None }
+    let end = code.len()
+    while end > 0 && code.byte(end - 1) == '\n' { end -= 1 }
+    .CodeBlock { language, code: code[0..end].clone() }
+}
+
+priv fn language_of(classes: str) -> Option<str> {
+    for name in classes.split(" ") {
+        if !name.starts_with("language-") { continue }
+        let language = name["language-".len()..name.len()].clone()
+        // Teams marks a language it guessed with this second class.
+        if !language.is_empty() && language != "was-auto-selected" { return .Some(language) }
+    }
+    .None
+}
+
+priv fn styled_children(d: Dom, at: u64, depth: u64) -> Vec<Span> {
+    let tag = d.nodes[at].tag.clone()
+    let children = convert_children(d, at, depth)
+    if tag == "p" { drop_last_break(mut children) }
+    if children.is_empty() || ((tag == "p" || tag == "a") && d.attr(at, "style").is_none()) { return children }
+    if tag != "p" { return apply_styles(d, at, move children) }
+    // Line breaks at the edges of a paragraph stay outside its formatting.
+    let first: u64 = 0
+    while first < children.len() && children[first] is .LineBreak { first += 1 }
+    if first == children.len() { return children }
+    let out: Vec<Span> = []
+    let inner: Vec<Span> = []
+    let ix: u64 = 0
+    for child in move children {
+        if ix < first { out.push(child) } else { inner.push(child) }
+        ix += 1
+    }
+    let trailing: u64 = 0
+    while inner[inner.len() - 1] is .LineBreak {
+        inner.truncate(inner.len() - 1)
+        trailing += 1
+    }
+    out.append_move(apply_styles(d, at, move inner))
+    for _ in 0..trailing { out.push(.LineBreak) }
+    out
+}
+
+priv fn apply_styles(d: Dom, at: u64, move children: Vec<Span>) -> Vec<Span> {
+    let tag = d.nodes[at].tag.clone()
+    let style = d.attr(at, "style") ?? ""
+    let decoration = lower(style_value(style, "text-decoration") ?? "").split(" ")
+    let spans = move children
+    if decoration.contains("line-through") { spans = [Span.Strike(spans)] }
+    if decoration.contains("underline") { spans = [Span.Underline(spans)] }
+    if lower(style_value(style, "font-style") ?? "") == "italic" { spans = [Span.Italic(spans)] }
+    let weight = lower(style_value(style, "font-weight") ?? "")
+    if weight == "bold" || (std.num.parse_u64(weight) ?? 0) >= 600 { spans = [Span.Bold(spans)] }
+    if tag == "p" || tag == "a" { return spans }
+    let color = parse_color(style_value(style, "color") ?? (d.attr(at, "color") ?? ""))
+    let background = parse_color(style_value(style, "background-color") ?? (style_value(style, "background") ?? ""))
+    if background.is_none() && tag == "mark" { background = .Some(MARK_BACKGROUND) }
+    if color.is_some() || background.is_some() { spans = [Span.Colored { color, background, children: spans }] }
+    if parse_font_size(style_value(style, "font-size") ?? "") is .Some(size) { spans = [Span.Sized { size, children: spans }] }
+    spans
+}
+
+priv fn parse_font_size(value: str) -> Option<FontSize> {
+    match lower(value.trim()) {
+        "" => .None
+        "xx-small" => .Some(.Small)
+        "x-large" => .Some(.Large)
+        "x-small" => .Some(.Pixels(10))
+        "small" | "smaller" => .Some(.Pixels(13))
+        "large" | "larger" => .Some(.Pixels(18))
+        "xx-large" => .Some(.Pixels(32))
+        "0" => .Some(.Hidden)
+        size => {
+            let .Some(pixels) = pixels_of(size) else { return .None }
+            if pixels <= 0.0 { .Some(.Hidden) } else { .Some(.Pixels(std.num.min(std.f64.round(pixels), 65535.0).to_u32())) }
+        }
+    }
+}
+
+priv fn pixels_of(value: str) -> Option<f64> {
+    let v = value.trim()
+    if !v.ends_with("px") { return .None }
+    let number = std.num.parse_f64(v[0..v.len() - 2].trim()) ?? std.f64.NAN
+    if std.f64.is_finite(number) { .Some(number) } else { .None }
+}
+
+/// The value of one CSS property, without `!important`.
+priv fn style_value(style: str, property: str) -> Option<str> {
+    for declaration in style.split(";") {
+        let colon = declaration.find(":") ?? continue
+        if lower(declaration[0..colon].trim()) != property { continue }
+        let value = declaration[colon + 1..declaration.len()].trim()
+        let mark = value.find("!") ?? value.len()
+        if mark < value.len() && lower(value[mark + 1..value.len()].trim()) == "important" { return .Some(value[0..mark].trim().clone()) }
+        return .Some(value.clone())
+    }
+    .None
+}
+
+pub fn parse_color(value: str) -> Option<u32> {
+    let v = lower(value.trim())
+    if v.starts_with("#") {
+        let red_step: u64 = if v.len() == 4 { 1 } else if v.len() == 7 { 2 } else { return .None }
+        let color: u32 = 0
+        for i in 1..v.len() {
+            let .Some(digit) = hex_digit(v.byte(i)) else { return .None }
+            color = color * 16 + digit
+            if red_step == 1 { color = color * 16 + digit }
+        }
+        return .Some(color)
+    }
+    if v.starts_with("rgb") && v.ends_with(")") {
+        let from = v.find("(") ?? return .None
+        let inner = v[from + 1..v.len() - 1].clone()
+        let parts = inner.split(",")
+        if parts.len() < 3 { return .None }
+        // Fully transparent is no colour, as in a browser.
+        if parts.len() > 3 && (std.num.parse_f64(parts[3].replace("%", "").trim()) ?? 1.0) == 0.0 { return .None }
+        let color: u32 = 0
+        for i in 0..3u64 {
+            let level = std.num.parse_f64(parts[i].trim()) ?? return .None
+            color = color * 256 + std.num.clamp(level, 0.0, 255.0).to_u32()
+        }
+        return .Some(color)
+    }
+    for (name, color) in NAMED_COLORS { if name == v { return .Some(color) } }
+    .None
+}
+
+priv fn hex_digit(b: u8) -> Option<u32> {
+    if b >= '0' && b <= '9' { return .Some((b - '0').to_u32()) }
+    if b >= 'a' && b <= 'f' { return .Some((b - 'a').to_u32() + 10) }
+    .None
+}
+
+const NAMED_COLORS: [(str, u32); 18] = [
+    ("black", 0x000000), ("white", 0xffffff), ("red", 0xff0000), ("green", 0x008000), ("lime", 0x00ff00),
+    ("blue", 0x0000ff), ("yellow", 0xffff00), ("orange", 0xffa500), ("purple", 0x800080), ("fuchsia", 0xff00ff),
+    ("aqua", 0x00ffff), ("teal", 0x008080), ("gray", 0x808080), ("grey", 0x808080), ("silver", 0xc0c0c0),
+    ("navy", 0x000080), ("maroon", 0x800000), ("olive", 0x808000),
+]
+
+/// Collapses white space and line breaks. `block`: the spans fill a block, so its edges are trimmed.
+priv fn tidy(move spans: Vec<Span>, block: bool) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for span in move spans { out.push(tidy_span(move span)) }
+    collapse_whitespace(mut out, block)
+    if block {
+        out = trim_edge(trim_edge(move out, true), false)
+    }
+    limit_breaks(mut out)
+    out
+}
+
+priv fn tidy_span(move span: Span) -> Span {
+    match move span {
+        .Bold(c) => .Bold(tidy(move c, false))
+        .Italic(c) => .Italic(tidy(move c, false))
+        .Strike(c) => .Strike(tidy(move c, false))
+        .Superscript(c) => .Superscript(tidy(move c, false))
+        .Subscript(c) => .Subscript(tidy(move c, false))
+        .Underline(c) => .Underline(tidy(move c, false))
+        .Sized { size, children } => .Sized { size, children: tidy(move children, false) }
+        .Colored { color, background, children } => .Colored { color, background, children: tidy(move children, false) }
+        .Link { url, children } => .Link { url: move url, children: tidy(move children, false) }
+        .Heading { level, children } => .Heading { level, children: tidy(move children, true) }
+        .Quote { message_id, children } => .Quote { message_id: move message_id, children: tidy(move children, true) }
+        .Indent { level, children } => .Indent { level, children: tidy(move children, true) }
+        .BlockQuote(c) => .BlockQuote(tidy(move c, true))
+        .List { ordered, start, items } => .List { ordered, start, items: tidy_all(move items) }
+        .Table { header_rows, aligns, rows } => {
+            let tidied: Vec<Vec<Vec<Span>>> = []
+            for row in move rows { tidied.push(tidy_all(move row)) }
+            .Table { header_rows, aligns: move aligns, rows: move tidied }
+        }
+        other => move other
+    }
+}
+
+priv fn tidy_all(move cells: Vec<Vec<Span>>) -> Vec<Vec<Span>> {
+    let out: Vec<Vec<Span>> = []
+    for cell in move cells { out.push(tidy(move cell, true)) }
+    out
+}
+
+priv fn trim_edge(move spans: Vec<Span>, leading: bool) -> Vec<Span> {
+    let n = spans.len()
+    let out: Vec<Span> = []
+    let ix: u64 = 0
+    for span in move spans {
+        let edge = if leading { ix == 0 } else { ix + 1 == n }
+        ix += 1
+        if !edge { out.push(move span); continue }
+        let trimmed: Span = match move span {
+            .Text(text) => { let kept = if leading { trim_start(text) } else { trim_end(text) }; .Text(move kept) }
+            .Bold(c) => .Bold(trim_edge(move c, leading))
+            .Italic(c) => .Italic(trim_edge(move c, leading))
+            .Strike(c) => .Strike(trim_edge(move c, leading))
+            .Superscript(c) => .Superscript(trim_edge(move c, leading))
+            .Subscript(c) => .Subscript(trim_edge(move c, leading))
+            .Underline(c) => .Underline(trim_edge(move c, leading))
+            .Sized { size, children } => .Sized { size, children: trim_edge(move children, leading) }
+            .Colored { color, background, children } => .Colored { color, background, children: trim_edge(move children, leading) }
+            .Link { url, children } => .Link { url: move url, children: trim_edge(move children, leading) }
+            other => move other
+        }
+        if trimmed is .Text(text) && text.is_empty() { continue }
+        out.push(move trimmed)
+    }
+    out
+}
+
+priv fn ends_line(span: Span) -> bool { span is .LineBreak || (span.is_block() && !(span is .CodeBlock { .. } | .Image { .. })) }
+
+priv fn collapse_whitespace(mut spans: Vec<Span>, block: bool) {
+    let old = std.mem.take(mut spans)
+    let count = old.len()
+    let ix: u64 = 0
+    for span in move old {
+        ix += 1
+        if span is .Text(text) {
+            let t = squeeze_spaces(text)
+            let n = spans.len()
+            if (n == 0 && block) || (n > 0 && ends_line(spans[n - 1])) { t = trim_start(t) }
+            if block && ix == count { t = trim_end(t) }
+            if !t.is_empty() { spans.push(.Text(move t)) }
+            continue
+        }
+        let n = spans.len()
+        if span is .LineBreak && n > 0 && spans[n - 1] is .Text(before) {
+            let t = trim_end(before)
+            if t.is_empty() { spans.truncate(n - 1) } else { spans[n - 1] = .Text(move t) }
+        }
+        spans.push(span)
+    }
+}
+
+priv fn trim_start(s: str) -> str {
+    let at: u64 = 0
+    while at < s.len() && is_space(s.byte(at)) { at += 1 }
+    s[at..s.len()].clone()
+}
+
+priv fn trim_end(s: str) -> str {
+    let end = s.len()
+    while end > 0 && is_space(s.byte(end - 1)) { end -= 1 }
+    s[0..end].clone()
+}
+
+/// Runs of white space become one space. No-break spaces stay: a line must not break there.
+priv fn squeeze_spaces(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let before = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let space = is_space(b)
+        if !space { out.push_byte(b) } else if !before { out.push_byte(32) }
+        before = space
+    }
+    // Only ASCII bytes went, so this is still valid UTF-8.
+    out.to_str() ?? ""
+}
+
+priv fn limit_breaks(mut spans: Vec<Span>) {
+    let old = std.mem.take(mut spans)
+    let run: u64 = 0
+    for span in move old {
+        if span is .LineBreak {
+            run += 1
+            if spans.is_empty() || run > MAX_CONSECUTIVE_BREAKS { continue }
+        } else {
+            run = 0
+        }
+        spans.push(span)
+    }
+    while !spans.is_empty() && spans[spans.len() - 1] is .LineBreak { spans.truncate(spans.len() - 1) }
+}

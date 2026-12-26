@@ -1,0 +1,256 @@
+/// `Factory` and `Peer`: the two handles a program works with.
+///
+/// Nothing calls back. WebRTC works on its own threads and `Peer.next_event` and
+/// `Peer.read_audio` hand out what has happened since.
+namespace webrtc
+
+/// Owns WebRTC's threads. One per program is enough.
+pub linear struct Factory {
+    priv ptr: std.ffi.MutPtr<u8>,
+}
+
+@derive(Copy)
+pub struct FactoryOptions {
+    /// Also offer 127.0.0.1, so that two programs on one machine connect without a network.
+    pub include_loopback: bool = false,
+}
+
+/// One connection to one other side.
+pub linear struct Peer {
+    priv ptr: std.ffi.MutPtr<u8>,
+    priv buf: std.bytes.Bytes,
+}
+
+priv fn flag(on: bool) -> u32 { if on { 1 } else { 0 } }
+
+pub fn Factory.new(options: FactoryOptions) -> Factory needs { Native } fails { Error } {
+    let .Some(ptr) = Native.factory_new(flag(options.include_loopback)) else { fail Error.Unavailable }
+    Factory { ptr }
+}
+
+/// Peers made with this factory go on working until they are closed themselves.
+pub fn Factory.close(move factory: Factory) needs { Native } {
+    let Factory { ptr } = move factory
+    Native.factory_free(ptr)
+}
+
+pub fn Factory.peer(factory: Factory, config: Config) -> Peer needs { Native } fails { Error } {
+    let raw = Native.config_new(flag(config.relay_only))
+    defer Native.config_free(raw)
+    for s in config.ice_servers {
+        Native.config_add_ice_server(
+            raw,
+            std.bytes.of_str(s.url).view_of(),
+            std.bytes.of_str(s.username).view_of(),
+            std.bytes.of_str(s.password).view_of(),
+        )
+    }
+    let err = std.bytes.Bytes.zeroed(512)
+    let err_len = std.ffi.CSize.from_u64(0)
+    let .Some(ptr) = Native.peer_new(factory.ptr, raw, mut err.slice_mut(0, 512), mut err_len) else {
+        fail Error.Refused { reason: lossy(err.view_of()[0..err_len.to_u64()]) }
+    }
+    Peer { ptr, buf: std.bytes.Bytes.zeroed(4096) }
+}
+
+/// Hangs up and releases the connection.
+pub fn Peer.close(move peer: Peer) needs { Native } {
+    let Peer { ptr, .. } = move peer
+    Native.peer_free(ptr)
+}
+
+/// Hangs up but keeps the handle, so that the last events can still be read.
+pub fn Peer.hang_up(peer: Peer) needs { Native } { Native.peer_close(peer.ptr) }
+
+pub fn Peer.create_offer(peer: Peer) -> Description needs { Native } fails { Error } {
+    checked(peer, Native.peer_create_description(peer.ptr, 0))?
+    Description { kind: .Offer, sdp: last_text(peer) }
+}
+
+pub fn Peer.create_answer(peer: Peer) -> Description needs { Native } fails { Error } {
+    checked(peer, Native.peer_create_description(peer.ptr, 1))?
+    Description { kind: .Answer, sdp: last_text(peer) }
+}
+
+/// Settles on what this side said. Candidates start to turn up after this.
+pub fn Peer.set_local(peer: Peer, d: Description) needs { Native } fails { Error } {
+    checked(peer, Native.peer_set_description(peer.ptr, 0, d.kind.raw(), std.bytes.of_str(d.sdp).view_of()))?
+}
+
+/// Settles on what the other side said.
+pub fn Peer.set_remote(peer: Peer, d: Description) needs { Native } fails { Error } {
+    checked(peer, Native.peer_set_description(peer.ptr, 1, d.kind.raw(), std.bytes.of_str(d.sdp).view_of()))?
+}
+
+/// Needs `set_remote` first: until then WebRTC refuses candidates.
+pub fn Peer.add_candidate(peer: Peer, c: Candidate) needs { Native } fails { Error } {
+    checked(peer, Native.peer_add_ice_candidate(
+        peer.ptr,
+        c.mline,
+        std.bytes.of_str(c.mid).view_of(),
+        std.bytes.of_str(c.candidate).view_of(),
+    ))?
+}
+
+/// WebRTC's own statistics as JSON: bitrates, packet loss, round trip time and codecs.
+pub fn Peer.stats_json(peer: Peer) -> str needs { Native } fails { Error } {
+    checked(peer, Native.peer_stats(peer.ptr))?
+    last_text(peer)
+}
+
+/// Waits up to `timeout_ms` for the next event. `0` only looks.
+pub fn Peer.next_event(mut peer: Peer, timeout_ms: u32) -> Option<Event> needs { Native } fails { Error } {
+    let raw = RawEvent { kind: 0, id: 0, a: 0, text1_len: 0, text2_len: 0 }
+    let cap = peer.buf.len()
+    let rc = Native.peer_next_event(peer.ptr, timeout_ms, mut raw, mut peer.buf.slice_mut(0, cap))
+    if rc == RTC_ERR_BUF_TOO_SMALL {
+        let need = raw.text1_len.to_u64() + raw.text2_len.to_u64()
+        peer.buf = std.bytes.Bytes.zeroed(need)
+        rc = Native.peer_next_event(peer.ptr, 0, mut raw, mut peer.buf.slice_mut(0, need))
+    }
+    if rc == 0 { return .None }
+    checked(peer, rc)?
+    let mid_at = raw.text1_len.to_u64()
+    let all = peer.buf.view_of()
+    let text1 = all[0..mid_at]
+    let text2 = all[mid_at..mid_at + raw.text2_len.to_u64()]
+    .Some(decode_event(raw, text1, text2)?)
+}
+
+/// Opens a data channel. It can be used once `Event.ChannelState` says `Open`.
+pub fn Peer.open_channel(peer: Peer, label: str, options: ChannelOptions) -> ChannelId needs { Native } fails { Error } {
+    let resend: i32 = match options.max_retransmits {
+        .Some(n) => std.num.min(n, 65535).to_i32(),
+        .None => -1,
+    }
+    let rc = Native.channel_open(peer.ptr, std.bytes.of_str(label).view_of(), flag(options.ordered), resend)
+    checked(peer, rc)?
+    ChannelId { raw: rc.to_u32() }
+}
+
+pub fn Peer.send_text(peer: Peer, id: ChannelId, text: str) needs { Native } fails { Error } {
+    checked(peer, Native.channel_send(peer.ptr, id.raw, std.bytes.of_str(text).view_of(), 0))?
+}
+
+pub fn Peer.send_binary(peer: Peer, id: ChannelId, data: [u8]) needs { Native } fails { Error } {
+    checked(peer, Native.channel_send(peer.ptr, id.raw, data, 1))?
+}
+
+pub fn Peer.close_channel(peer: Peer, id: ChannelId) needs { Native } fails { Error } {
+    checked(peer, Native.channel_close(peer.ptr, id.raw))?
+}
+
+/// Adds a track that sends what `write_audio` gives it. Rates: 8000, 16000, 24000, 32000,
+/// 44100 or 48000 Hz, mono or stereo. Add it before you make the offer or answer.
+pub fn Peer.add_audio(peer: Peer, label: str, sample_rate: u32, channels: u32) -> LocalTrack needs { Native } fails { Error } {
+    let rc = Native.audio_add(peer.ptr, std.bytes.of_str(label).view_of(), sample_rate, channels)
+    checked(peer, rc)?
+    LocalTrack { raw: rc.to_u32(), channels }
+}
+
+/// Queues samples (stereo: left, right, left, ...) and returns how many fitted. The queue holds
+/// one second and is sent in real time. When it runs empty the other side hears silence.
+pub fn Peer.write_audio(peer: Peer, track: LocalTrack, pcm: [i16]) -> u64 needs { Native } fails { Error } {
+    let rc = Native.audio_write(peer.ptr, track.raw, pcm)
+    checked(peer, rc)?
+    rc.to_u64()
+}
+
+/// Samples that are still waiting to be sent.
+pub fn Peer.queued_audio(peer: Peer, track: LocalTrack) -> u64 needs { Native } fails { Error } {
+    let rc = Native.audio_queued(peer.ptr, track.raw)
+    checked(peer, rc)?
+    rc.to_u64()
+}
+
+/// Mutes the track. The other side goes on receiving silence.
+pub fn Peer.mute(peer: Peer, track: LocalTrack, muted: bool) needs { Native } fails { Error } {
+    checked(peer, Native.audio_enable(peer.ptr, track.raw, flag(!muted)))?
+}
+
+/// Waits up to `timeout_ms` for the next 10 ms of a remote audio track and appends its samples
+/// to `out`. `.None` means that nothing came in time.
+pub fn Peer.read_audio(peer: Peer, track: RemoteTrack, timeout_ms: u32, mut out: Vec<i16>) -> Option<AudioFrame> needs { Native } fails { Error } {
+    // 10 ms at 48 kHz in stereo is 960 samples. WebRTC never hands out more than 96 kHz.
+    let frame = Vec.filled<i16>(1920, 0)
+    let info = RawAudioInfo { sample_rate: 0, channels: 0, samples: 0, dropped: 0 }
+    let rc = Native.audio_read(peer.ptr, track.raw, timeout_ms, mut frame.items.slice_mut(0, 1920), mut info)
+    if rc == 0 { return .None }
+    checked(peer, rc)?
+    for i in 0..info.samples.to_u64() { out.push(frame[i]) }
+    .Some(AudioFrame { sample_rate: info.sample_rate, channels: info.channels, dropped: info.dropped })
+}
+
+priv fn checked(peer: Peer, rc: i32) needs { Native } fails { Error } {
+    if rc >= 0 { return }
+    if rc == RTC_ERR_NOT_FOUND { fail Error.NotFound }
+    if rc == RTC_ERR_NOT_OPEN { fail Error.NotOpen }
+    if rc == RTC_ERR_WOULD_BLOCK { fail Error.WouldBlock }
+    if rc == RTC_ERR_TIMEOUT { fail Error.Timeout }
+    fail Error.Refused { reason: last_text(peer) }
+}
+
+priv fn last_text(peer: Peer) -> str needs { Native } {
+    let none = std.bytes.Bytes.new()
+    let size = Native.peer_text(peer.ptr, mut none.slice_mut(0, 0)).to_u64()
+    let out = std.bytes.Bytes.zeroed(size)
+    let _ = Native.peer_text(peer.ptr, mut out.slice_mut(0, size))
+    lossy(out.view_of())
+}
+
+/// Text from the native library is ASCII in practice; anything else must not end the program.
+priv fn lossy(b: [u8]) -> str {
+    std.text.from_utf8_slice(b) ?? "(text is not valid UTF-8)"
+}
+
+priv fn DescriptionKind.raw(k: DescriptionKind) -> u32 {
+    match k { .Offer => 0, .Answer => 1, .ProvisionalAnswer => 2, .Rollback => 3 }
+}
+
+priv fn decode_event(raw: RawEvent, text1: [u8], text2: [u8]) -> Event fails { Error } {
+    match raw.kind {
+        1 => .ConnectionState(match raw.a {
+            0 => ConnectionState.New,
+            1 => ConnectionState.Connecting,
+            2 => ConnectionState.Connected,
+            3 => ConnectionState.Disconnected,
+            4 => ConnectionState.Failed,
+            _ => ConnectionState.Closed,
+        }),
+        2 => .GatheringState(match raw.a {
+            0 => GatheringState.New,
+            1 => GatheringState.Gathering,
+            _ => GatheringState.Complete,
+        }),
+        3 => .SignalingState(match raw.a {
+            0 => SignalingState.Stable,
+            1 => SignalingState.HaveLocalOffer,
+            2 => SignalingState.HaveLocalProvisionalAnswer,
+            3 => SignalingState.HaveRemoteOffer,
+            4 => SignalingState.HaveRemoteProvisionalAnswer,
+            _ => SignalingState.Closed,
+        }),
+        4 => .Candidate(Candidate { candidate: lossy(text1), mid: lossy(text2), mline: raw.a }),
+        5 => .NegotiationNeeded,
+        6 => .ChannelOpened { id: ChannelId { raw: raw.id }, label: lossy(text1) },
+        7 => .ChannelState { id: ChannelId { raw: raw.id }, state: match raw.a {
+            0 => ChannelState.Connecting,
+            1 => ChannelState.Open,
+            2 => ChannelState.Closing,
+            _ => ChannelState.Closed,
+        } },
+        8 => {
+            let id = ChannelId { raw: raw.id }
+            if raw.a == 1 { return .Binary { id, data: text1.to_vec() } }
+            let text = std.text.from_utf8_slice(text1) catch { _ => fail Error.BadText }
+            .Text { id, text }
+        }
+        9 => .Track {
+            track: RemoteTrack { raw: raw.id },
+            kind: if raw.a == 0 { TrackKind.Audio } else { TrackKind.Video },
+            label: lossy(text1),
+            mid: lossy(text2),
+        },
+        _ => .MessagesDropped { count: raw.a },
+    }
+}

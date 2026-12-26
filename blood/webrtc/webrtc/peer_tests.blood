@@ -1,0 +1,196 @@
+/// Two peers in one process, connected over real UDP sockets on 127.0.0.1.
+namespace webrtc
+
+priv struct Side {
+    connected: bool = false,
+    candidates: Vec<Candidate> = [],
+    channel: Option<ChannelId> = .None,
+    channel_open: bool = false,
+    texts: Vec<str> = [],
+    binaries: Vec<Vec<u8>> = [],
+    track: Option<RemoteTrack> = .None,
+}
+
+/// Takes every waiting event of `peer`.
+priv fn drain(mut peer: Peer, mut side: Side) needs { Native } fails { Error } {
+    while true {
+        let .Some(ev) = peer.next_event(5)? else { return }
+        match move ev {
+            .ConnectionState(s) => side.connected = s == ConnectionState.Connected,
+            .Candidate(c) => side.candidates.push(move c),
+            .ChannelOpened { id, .. } => side.channel = .Some(id),
+            .ChannelState { state, .. } => side.channel_open = state == ChannelState.Open,
+            .Text { text, .. } => side.texts.push(move text),
+            .Binary { data, .. } => side.binaries.push(move data),
+            .Track { track, .. } => side.track = .Some(track),
+            _ => {}
+        }
+    }
+}
+
+/// One round: collect events on both sides and hand the candidates over.
+priv fn pump(mut a: Peer, mut sa: Side, mut b: Peer, mut sb: Side) needs { Native } fails { Error } {
+    drain(mut a, mut sa)?
+    drain(mut b, mut sb)?
+    for c in sa.candidates { b.add_candidate(c)? }
+    for c in sb.candidates { a.add_candidate(c)? }
+    sa.candidates.clear()
+    sb.candidates.clear()
+}
+
+priv fn negotiate(a: Peer, b: Peer) needs { Native } fails { Error } {
+    let offer = a.create_offer()?
+    a.set_local(offer)?
+    b.set_remote(offer)?
+    let answer = b.create_answer()?
+    b.set_local(answer)?
+    a.set_remote(answer)?
+}
+
+/// A peer that outlives its factory, which it is meant to.
+priv fn lone_peer() -> Peer needs { Native } fails { Error } {
+    let factory = Factory.new(.{})?
+    defer factory.close()
+    factory.peer(.{})?
+}
+
+/// A sine wave of `hz` at 48 kHz mono.
+priv fn tone(hz: f64, samples: u64) -> Vec<i16> {
+    let out = Vec.with_capacity<i16>(samples)
+    for i in 0..samples {
+        let t = i.to_f64() / 48000.0
+        out.push((std.f64.sin(t * hz * 6.283185307179586) * 12000.0).to_i16())
+    }
+    out
+}
+
+/// How much of `hz` is in `pcm` (Goertzel), for mono at 48 kHz.
+priv fn power(pcm: [i16], hz: f64) -> f64 {
+    let k = 2.0 * std.f64.cos(6.283185307179586 * hz / 48000.0)
+    let s1: f64 = 0.0
+    let s2: f64 = 0.0
+    for x in pcm {
+        let s = x.to_f64() + k * s1 - s2
+        s2 = s1
+        s1 = s
+    }
+    s1 * s1 + s2 * s2 - k * s1 * s2
+}
+
+@timeout(ms: 30000)
+test "text and binary messages travel both ways over a data channel" {
+    provide { Native } {
+        let factory = Factory.new(include_loopback: true)?
+        defer factory.close()
+        let a = factory.peer(.{})?
+        defer a.close()
+        let b = factory.peer(.{})?
+        defer b.close()
+        let sa = Side {}
+        let sb = Side {}
+
+        let ch = a.open_channel("chat", .{})?
+        assert (try a.send_text(ch, "too early")) is .Err(Error.NotOpen)
+        negotiate(a, b)?
+        for _ in 0..500 {
+            pump(mut a, mut sa, mut b, mut sb)?
+            if sa.channel_open && sb.channel_open { break }
+        }
+        assert sa.connected && sb.connected
+        let .Some(back) = sb.channel else { return assert false }
+
+        // Longer than the first receive buffer, so that it has to grow.
+        let big = Vec.filled<u8>(100_000, 7)
+        a.send_text(ch, "Grüße aus Blood")?
+        a.send_binary(ch, big.view_of())?
+        b.send_text(back, "")?
+        for _ in 0..500 {
+            pump(mut a, mut sa, mut b, mut sb)?
+            if sb.binaries.len() == 1 && sa.texts.len() == 1 { break }
+        }
+        assert sb.texts == ["Grüße aus Blood"]
+        assert sb.binaries.len() == 1 && sb.binaries[0] == big
+        assert sa.texts == [""]
+    }
+}
+
+@timeout(ms: 30000)
+test "a tone sent by one side is heard by the other, and mute silences it" {
+    provide { Native } {
+        let factory = Factory.new(include_loopback: true)?
+        defer factory.close()
+        let a = factory.peer(.{})?
+        defer a.close()
+        let b = factory.peer(.{})?
+        defer b.close()
+        let sa = Side {}
+        let sb = Side {}
+
+        let mic = a.add_audio("mic", 48000, 1)?
+        negotiate(a, b)?
+        for _ in 0..500 {
+            pump(mut a, mut sa, mut b, mut sb)?
+            if sa.connected && sb.connected && sb.track.is_some() { break }
+        }
+        let .Some(track) = sb.track else { return assert false }
+
+        // The queue takes one second and says so.
+        assert a.write_audio(mic, tone(440.0, 60_000).view_of())? == 48_000
+        let heard: Vec<i16> = []
+        for _ in 0..80 {
+            let raw: Vec<i16> = []
+            if b.read_audio(track, 200, mut raw)? is .Some(f) {
+                assert f.sample_rate == 48000
+                let step = f.channels.to_u64()
+                for i in 0..raw.len() / step { heard.push(raw[i * step]) }
+            }
+        }
+        // The last tenth of a second, when the connection has settled.
+        let tail = heard.view_of()[heard.len() - 4800..heard.len()]
+        let at_440 = power(tail, 440.0)
+        assert at_440 > 1.0e12
+        assert at_440 > 100.0 * power(tail, 1000.0)
+
+        a.mute(mic, true)?
+        let after: Vec<i16> = []
+        for _ in 0..60 {
+            after.clear()
+            let _ = b.read_audio(track, 200, mut after)?
+        }
+        for x in after { assert x > -50 && x < 50 }
+
+        assert a.stats_json()?.contains("audio/opus")
+    }
+}
+
+@timeout(ms: 30000)
+test "bad input is an error and not a crash" {
+    provide { Native } {
+        let peer = lone_peer()?
+        defer peer.close()
+
+        assert (try peer.set_remote(Description { kind: .Offer, sdp: "nonsense" })) is .Err(Error.Refused { .. })
+        assert (try peer.create_answer()) is .Err(Error.Refused { .. })
+        let c = Candidate { candidate: "candidate:1 1 udp 1 127.0.0.1 9 typ host", mid: "0", mline: 0 }
+        assert (try peer.add_candidate(c)) is .Err(Error.Refused { .. })
+        assert (try peer.add_audio("mic", 12345, 1)) is .Err(Error.Refused { .. })
+        assert (try peer.send_text(ChannelId { raw: 99 }, "x")) is .Err(Error.NotFound)
+        assert peer.next_event(0)?.is_none()
+
+        peer.hang_up()
+        assert (try peer.create_offer()) is .Err(Error.Refused { .. })
+    }
+}
+
+@timeout(ms: 30000)
+test "an ICE server with a broken address is refused with a reason" {
+    provide { Native } {
+        let factory = Factory.new(.{})?
+        defer factory.close()
+        let config = Config { ice_servers: [IceServer { url: "carrier-pigeon:coop" }] }
+        match try factory.peer(config) {
+            .Ok(p) => { p.close(); assert false }
+            .Err(e) => assert e is .Refused { .. },
+        }
+    }
+}

@@ -1,0 +1,24 @@
+namespace call.answer
+
+/// Waits for one call on port 7788 of this machine, then talks for six seconds.
+pub fn main() fails { webrtc.Error, std.sys.IoError, std.json.Bad, std.Malformed, call.Problem } {
+    provide { webrtc.Native, std.sys.Host } {
+        let listener = std.sys.Net.listen(call.meeting_point(), .{})?
+        defer std.sys.Net.close_quiet(move listener)
+        call.say("Angerufener: warte auf einen Anruf")?
+        let wire = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move wire)
+        call.run(wire, .Answer)?
+    }
+}
+
+namespace call.dial
+
+/// Calls the program that waits on port 7788, then talks for six seconds.
+pub fn main() fails { webrtc.Error, std.sys.IoError, std.json.Bad, std.Malformed, call.Problem } {
+    provide { webrtc.Native, std.sys.Host } {
+        let wire = std.sys.Net.connect(call.meeting_point(), .None)?
+        defer std.sys.Net.close_quiet(move wire)
+        call.run(wire, .Dial)?
+    }
+}

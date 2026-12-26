@@ -1,0 +1,7 @@
+/// Two example programs that call each other. `call.answer.main` waits for a call,
+/// `call.dial.main` makes one. Each plays a melody and records what it hears.
+Package {
+    name: "call"
+    caps: [.Net, .Clock, .Fs, .Stdio]
+    deps: [Dep { name: "webrtc", allow_ffi: true, caps: [] }]
+}

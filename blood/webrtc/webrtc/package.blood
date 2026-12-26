@@ -1,0 +1,42 @@
+/// `webrtc`: calls and data channels over WebRTC, backed by Google's libwebrtc.
+///
+/// Trust boundary: `ffi` links `vendor/lib/libblood_rtc.a`, which `native/build.sh` makes out
+/// of a pinned libwebrtc and the C functions in `native/blood_rtc.h`. It runs as trusted native
+/// code: it opens its own UDP and TCP sockets and starts its own threads, which `caps` does not
+/// see. Consumers opt in with `Dep { name: "webrtc", allow_ffi: true }` and wire
+/// `provide { webrtc.Native }` at a root.
+Package {
+    name: "webrtc"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi {
+        symbols: [
+            "blood_rtc_factory_new",
+            "blood_rtc_factory_free",
+            "blood_rtc_config_new",
+            "blood_rtc_config_add_ice_server",
+            "blood_rtc_config_free",
+            "blood_rtc_peer_new",
+            "blood_rtc_peer_close",
+            "blood_rtc_peer_free",
+            "blood_rtc_peer_text",
+            "blood_rtc_peer_create_description",
+            "blood_rtc_peer_set_description",
+            "blood_rtc_peer_add_ice_candidate",
+            "blood_rtc_peer_stats",
+            "blood_rtc_peer_next_event",
+            "blood_rtc_channel_open",
+            "blood_rtc_channel_send",
+            "blood_rtc_channel_close",
+            "blood_rtc_audio_add",
+            "blood_rtc_audio_write",
+            "blood_rtc_audio_queued",
+            "blood_rtc_audio_enable",
+            "blood_rtc_audio_read",
+        ]
+        linux: Link {
+            lib_dirs: ["vendor/lib"]
+            libs: ["blood_rtc", "m", "dl", "rt", "pthread"]
+        }
+    }
+}

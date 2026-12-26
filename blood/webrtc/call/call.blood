@@ -1,0 +1,175 @@
+/// What both ends of the example call share.
+namespace call
+
+@derive(Copy, Eq)
+pub enum Role { Dial, Answer }
+
+/// The one thing WebRTC leaves to the program: getting this to the other side. Here it is a line
+/// of JSON over TCP. In Teams it goes through Microsoft's servers.
+@derive(std.Json)
+priv struct Invitation {
+    description: webrtc.Description,
+    candidates: Vec<webrtc.Candidate>,
+}
+
+@derive(Copy, Show)
+pub enum Problem { NoAnswer, LineTooLong, HungUp, NoSound }
+
+priv const RATE: u64 = 48_000
+priv const SECONDS: u64 = 6
+priv const LONGEST_LINE: u64 = 1_048_576
+
+pub fn meeting_point() -> std.sys.SocketAddr { std.sys.SocketAddr.localhost(7788) }
+
+pub fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(std.bytes.of_str("$line\n").view_of())?
+}
+
+priv fn Role.name(r: Role) -> str { if r == .Dial { "Anrufer" } else { "Angerufener" } }
+
+/// What has been learned from the events so far.
+priv struct Seen {
+    candidates: Vec<webrtc.Candidate> = [],
+    gathered: bool = false,
+    connected: bool = false,
+    ended: bool = false,
+    voice: Option<webrtc.RemoteTrack> = .None,
+}
+
+/// Connects over `wire`, plays a melody, records the other side and hangs up.
+pub fn run(wire: std.os.Fd, role: Role) needs { webrtc.Native, std.sys.Net, std.sys.Fs, std.sys.Stdio } fails { webrtc.Error, std.sys.IoError, std.json.Bad, std.Malformed, Problem } {
+    let factory = webrtc.Factory.new(include_loopback: true)?
+    defer factory.close()
+    let peer = factory.peer(.{})?
+    defer peer.close()
+    let seen = Seen {}
+
+    let mic = peer.add_audio("mic", RATE.to_u32(), 1)?
+    if role == .Dial {
+        let _ = peer.open_channel("chat", .{})?
+        let offer = peer.create_offer()?
+        peer.set_local(offer)?
+        invite(wire, mut peer, mut seen, role, move offer)?
+        accept(wire, peer)?
+    } else {
+        accept(wire, peer)?
+        let answer = peer.create_answer()?
+        peer.set_local(answer)?
+        invite(wire, mut peer, mut seen, role, move answer)?
+    }
+    talk(mut peer, mut seen, mic, role)?
+}
+
+/// Waits until this side knows all its addresses and sends them along with `description`.
+priv fn invite(wire: std.os.Fd, mut peer: webrtc.Peer, mut seen: Seen, role: Role, move description: webrtc.Description) needs { webrtc.Native, std.sys.Net, std.sys.Stdio } fails { webrtc.Error, std.sys.IoError } {
+    for _ in 0..1000 {
+        if seen.gathered { break }
+        listen_up(mut peer, mut seen, role, 10)?
+    }
+    let line = std.json.encode(Invitation { description: move description, candidates: std.mem.take(mut seen.candidates) })
+    line.push("\n")
+    std.sys.Net.send(wire, std.bytes.of_str(line).view_of())?
+}
+
+/// Reads the other side's line and hands it to WebRTC.
+priv fn accept(wire: std.os.Fd, peer: webrtc.Peer) needs { webrtc.Native, std.sys.Net } fails { webrtc.Error, std.sys.IoError, std.json.Bad, std.Malformed, Problem } {
+    let got = std.bytes.Bytes.new()
+    while got.len() == 0 || got.view_of()[got.len() - 1] != '\n' {
+        if got.len() >= LONGEST_LINE { fail Problem.LineTooLong }
+        if std.sys.Net.recv_upto(wire, mut got, 65_536)? == 0 { fail Problem.HungUp }
+    }
+    let invitation = std.json.decode<Invitation>(got.to_str()?)?
+    peer.set_remote(invitation.description)?
+    for c in invitation.candidates { peer.add_candidate(c)? }
+}
+
+/// Takes the events that are waiting, and waits up to `patience_ms` for the first.
+priv fn listen_up(mut peer: webrtc.Peer, mut seen: Seen, role: Role, patience_ms: u32) needs { webrtc.Native, std.sys.Stdio } fails { webrtc.Error, std.sys.IoError } {
+    let patience = patience_ms
+    while true {
+        let .Some(event) = peer.next_event(patience)? else { return }
+        patience = 0
+        match move event {
+            .Candidate(c) => seen.candidates.push(move c),
+            .GatheringState(s) => seen.gathered = s == webrtc.GatheringState.Complete,
+            .ConnectionState(s) => {
+                if s == webrtc.ConnectionState.Connected { say("${role.name()}: verbunden")? }
+                seen.connected = s == webrtc.ConnectionState.Connected
+                if s is .Disconnected | .Failed | .Closed { seen.ended = true }
+            }
+            .Track { track, .. } => seen.voice = .Some(track),
+            .ChannelState { id, state } => if role == .Dial && state == webrtc.ChannelState.Open {
+                peer.send_text(id, "Hallo, hier ist Blood!")?
+            },
+            .Text { id, text } => {
+                say("${role.name()}: Nachricht \"$text\"")?
+                if role == .Answer { peer.send_text(id, "Hallo zurück!")? }
+            }
+            _ => {}
+        }
+    }
+}
+
+priv fn talk(mut peer: webrtc.Peer, mut seen: Seen, mic: webrtc.LocalTrack, role: Role) needs { webrtc.Native, std.sys.Fs, std.sys.Stdio } fails { webrtc.Error, std.sys.IoError, Problem } {
+    for _ in 0..1000 {
+        if seen.connected && seen.voice.is_some() { break }
+        listen_up(mut peer, mut seen, role, 10)?
+    }
+    let .Some(voice) = seen.voice else { fail Problem.NoAnswer }
+    if !seen.connected { fail Problem.NoAnswer }
+
+    let song = melody(if role == .Dial { DIAL_NOTES } else { ANSWER_NOTES })
+    let sent: u64 = 0
+    let heard: Vec<i16> = []
+    let channels: u64 = 1
+    for _ in 0..SECONDS * 100 {
+        listen_up(mut peer, mut seen, role, 0)?
+        if seen.ended { break }
+        if sent < song.len() { sent += peer.write_audio(mic, song.view_of()[sent..song.len()])? }
+        if peer.read_audio(voice, 500, mut heard)? is .Some(f) { channels = f.channels.to_u64() }
+    }
+    if heard.len() == 0 { fail Problem.NoSound }
+
+    std.sys.Fs.make_dir_all("out")?
+    let path = if role == .Dial { "out/anrufer-hat-gehoert.wav" } else { "out/angerufener-hat-gehoert.wav" }
+    std.sys.Fs.write(path, wav(heard.view_of(), channels))?
+    say("${role.name()}: ${heard.len() / channels / 480 * 10} ms Ton gehört, gespeichert in $path")?
+}
+
+/// Half-second notes, in Hz. The two sides play different ones, so that it is plain who is heard.
+priv const DIAL_NOTES: [f64; 10] = [261.63, 293.66, 329.63, 349.23, 392.0, 440.0, 493.88, 523.25, 392.0, 261.63]
+priv const ANSWER_NOTES: [f64; 10] = [659.25, 587.33, 523.25, 587.33, 659.25, 659.25, 659.25, 587.33, 587.33, 587.33]
+
+priv fn melody(notes: [f64]) -> Vec<i16> {
+    let per_note = RATE / 2
+    let out = Vec.with_capacity<i16>(notes.len() * per_note)
+    for hz in notes {
+        for i in 0..per_note {
+            let t = i.to_f64() / RATE.to_f64()
+            let fade = 1.0 - i.to_f64() / per_note.to_f64()
+            let attack = std.num.min(i.to_f64() / 480.0, 1.0)
+            out.push((std.f64.sin(t * hz * 6.283185307179586) * 14000.0 * fade * attack).to_i16())
+        }
+    }
+    out
+}
+
+/// A 16-bit WAV file at 48 kHz.
+priv fn wav(pcm: [i16], channels: u64) -> Vec<u8> {
+    let size = pcm.len() * 2
+    let b = std.bytes.Bytes.with_capacity(44 + size)
+    b.push_str("RIFF")
+    b.push_u32_le((36 + size).to_u32())
+    b.push_str("WAVEfmt ")
+    b.push_u32_le(16)
+    b.push_u16_le(1)
+    b.push_u16_le(channels.to_u16())
+    b.push_u32_le(RATE.to_u32())
+    b.push_u32_le((RATE * channels * 2).to_u32())
+    b.push_u16_le((channels * 2).to_u16())
+    b.push_u16_le(16)
+    b.push_str("data")
+    b.push_u32_le(size.to_u32())
+    for x in pcm { b.push_u16_le(x.to_u16()) }
+    std.bytes.Bytes.into_vec(move b)
+}

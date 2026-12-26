@@ -1,0 +1,119 @@
+/// The plain data of a call: settings, descriptions, events and errors.
+namespace webrtc
+
+/// A STUN or TURN server, such as `stun:stun.example.org:3478`. TURN needs a name and password.
+pub struct IceServer {
+    pub url: str,
+    pub username: str = "",
+    pub password: str = "",
+}
+
+pub struct Config {
+    pub ice_servers: Vec<IceServer> = [],
+    /// Connect through a TURN server only, so that the other side never sees this address.
+    pub relay_only: bool = false,
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum DescriptionKind { Offer, Answer, ProvisionalAnswer, Rollback }
+
+/// An SDP offer or answer. Send it to the other side over any channel you like.
+@derive(Eq, Show, std.Json)
+pub struct Description {
+    pub kind: DescriptionKind,
+    pub sdp: str,
+}
+
+/// One address the other side may try. Send it to the other side as soon as it turns up.
+@derive(Eq, Show, std.Json)
+pub struct Candidate {
+    pub candidate: str,
+    pub mid: str,
+    pub mline: u32,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ConnectionState { New, Connecting, Connected, Disconnected, Failed, Closed }
+
+@derive(Copy, Eq, Show)
+pub enum GatheringState { New, Gathering, Complete }
+
+@derive(Copy, Eq, Show)
+pub enum SignalingState {
+    Stable,
+    HaveLocalOffer,
+    HaveLocalProvisionalAnswer,
+    HaveRemoteOffer,
+    HaveRemoteProvisionalAnswer,
+    Closed,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ChannelState { Connecting, Open, Closing, Closed }
+
+@derive(Copy, Eq, Show)
+pub enum TrackKind { Audio, Video }
+
+/// A data channel of one `Peer`.
+@derive(Copy, Eq, Show)
+pub struct ChannelId { priv raw: u32 }
+
+/// An audio track this side sends.
+@derive(Copy, Eq, Show)
+pub struct LocalTrack { priv raw: u32, priv channels: u32 }
+
+/// A track the other side sends.
+@derive(Copy, Eq, Show)
+pub struct RemoteTrack { priv raw: u32 }
+
+@derive(Eq, Show)
+pub enum Event {
+    ConnectionState(ConnectionState),
+    GatheringState(GatheringState),
+    SignalingState(SignalingState),
+    /// Send this to the other side, which passes it to `Peer.add_candidate`.
+    Candidate(Candidate),
+    /// Tracks or channels changed: make a new offer when it suits you.
+    NegotiationNeeded,
+    /// The other side opened a data channel.
+    ChannelOpened { id: ChannelId, label: str },
+    ChannelState { id: ChannelId, state: ChannelState },
+    Text { id: ChannelId, text: str },
+    Binary { id: ChannelId, data: Vec<u8> },
+    Track { track: RemoteTrack, kind: TrackKind, label: str, mid: str },
+    /// Messages arrived faster than `next_event` was called, and `count` of them are lost.
+    MessagesDropped { count: u32 },
+}
+
+@derive(Copy)
+pub struct ChannelOptions {
+    pub ordered: bool = true,
+    /// `.None` resends until a message arrives. `.Some(0)` never resends.
+    pub max_retransmits: Option<u32> = .None,
+}
+
+/// Describes the 10 ms of sound `Peer.read_audio` put into its buffer.
+@derive(Copy, Eq, Show)
+pub struct AudioFrame {
+    pub sample_rate: u32,
+    pub channels: u32,
+    /// Frames of 10 ms lost since the previous read, because nobody read them within a second.
+    pub dropped: u32,
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    /// The native library could not start.
+    Unavailable,
+    /// WebRTC refused the call, and says why.
+    Refused { reason: str },
+    /// The channel or track belongs to another `Peer`.
+    NotFound,
+    /// The data channel is not open yet, or not any more.
+    NotOpen,
+    /// The send queue is full: try again later.
+    WouldBlock,
+    Timeout,
+    /// The other side sent a text message that is not UTF-8.
+    BadText,
+}

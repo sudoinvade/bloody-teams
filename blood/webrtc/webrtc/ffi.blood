@@ -1,0 +1,65 @@
+/// Bindings to `native/blood_rtc.h`. Every operation is `priv`: programs reach native code only
+/// through `Factory` and `Peer`.
+namespace webrtc
+
+priv const RTC_OK: i32 = 0
+priv const RTC_ERR_NOT_FOUND: i32 = -2
+priv const RTC_ERR_REFUSED: i32 = -3
+priv const RTC_ERR_TIMEOUT: i32 = -4
+priv const RTC_ERR_BUF_TOO_SMALL: i32 = -5
+priv const RTC_ERR_NOT_OPEN: i32 = -6
+priv const RTC_ERR_WOULD_BLOCK: i32 = -7
+
+@derive(Copy)
+@repr(C)
+priv struct RawEvent {
+    kind: u32,
+    id: u32,
+    a: u32,
+    text1_len: u32,
+    text2_len: u32,
+}
+
+@derive(Copy)
+@repr(C)
+priv struct RawAudioInfo {
+    sample_rate: u32,
+    channels: u32,
+    samples: u32,
+    dropped: u32,
+}
+
+/// The native library. Wire `provide { webrtc.Native }` at a program root or in a test.
+pub shareable extern service Native {
+    priv fn factory_new(include_loopback: u32) -> Option<std.ffi.MutPtr<u8>> = "blood_rtc_factory_new"
+    priv fn factory_free(factory: std.ffi.MutPtr<u8>) = "blood_rtc_factory_free"
+
+    priv fn config_new(relay_only: u32) -> std.ffi.MutPtr<u8> = "blood_rtc_config_new"
+    priv fn config_add_ice_server(config: std.ffi.MutPtr<u8>, url: [u8], user: [u8], password: [u8]) = "blood_rtc_config_add_ice_server"
+    priv fn config_free(config: std.ffi.MutPtr<u8>) = "blood_rtc_config_free"
+
+    priv fn peer_new(
+        factory: std.ffi.MutPtr<u8>,
+        config: std.ffi.MutPtr<u8>,
+        mut err: [u8],
+        mut err_len: std.ffi.CSize,
+    ) -> Option<std.ffi.MutPtr<u8>> = "blood_rtc_peer_new"
+    priv fn peer_close(peer: std.ffi.MutPtr<u8>) = "blood_rtc_peer_close"
+    priv fn peer_free(peer: std.ffi.MutPtr<u8>) = "blood_rtc_peer_free"
+    priv fn peer_text(peer: std.ffi.MutPtr<u8>, mut out: [u8]) -> std.ffi.CSize = "blood_rtc_peer_text"
+    priv fn peer_create_description(peer: std.ffi.MutPtr<u8>, kind: u32) -> i32 = "blood_rtc_peer_create_description"
+    priv fn peer_set_description(peer: std.ffi.MutPtr<u8>, side: u32, kind: u32, sdp: [u8]) -> i32 = "blood_rtc_peer_set_description"
+    priv fn peer_add_ice_candidate(peer: std.ffi.MutPtr<u8>, mline: u32, mid: [u8], candidate: [u8]) -> i32 = "blood_rtc_peer_add_ice_candidate"
+    priv fn peer_stats(peer: std.ffi.MutPtr<u8>) -> i32 = "blood_rtc_peer_stats"
+    priv fn peer_next_event(peer: std.ffi.MutPtr<u8>, timeout_ms: u32, mut event: RawEvent, mut out: [u8]) -> i32 = "blood_rtc_peer_next_event"
+
+    priv fn channel_open(peer: std.ffi.MutPtr<u8>, label: [u8], ordered: u32, max_retransmits: i32) -> i32 = "blood_rtc_channel_open"
+    priv fn channel_send(peer: std.ffi.MutPtr<u8>, id: u32, data: [u8], binary: u32) -> i32 = "blood_rtc_channel_send"
+    priv fn channel_close(peer: std.ffi.MutPtr<u8>, id: u32) -> i32 = "blood_rtc_channel_close"
+
+    priv fn audio_add(peer: std.ffi.MutPtr<u8>, label: [u8], sample_rate: u32, channels: u32) -> i32 = "blood_rtc_audio_add"
+    priv fn audio_write(peer: std.ffi.MutPtr<u8>, id: u32, pcm: [i16]) -> i32 = "blood_rtc_audio_write"
+    priv fn audio_queued(peer: std.ffi.MutPtr<u8>, id: u32) -> i32 = "blood_rtc_audio_queued"
+    priv fn audio_enable(peer: std.ffi.MutPtr<u8>, id: u32, enabled: u32) -> i32 = "blood_rtc_audio_enable"
+    priv fn audio_read(peer: std.ffi.MutPtr<u8>, id: u32, timeout_ms: u32, mut out: [i16], mut info: RawAudioInfo) -> i32 = "blood_rtc_audio_read"
+}

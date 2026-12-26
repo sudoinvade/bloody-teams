@@ -194,3 +194,59 @@ test "an ICE server with a broken address is refused with a reason" {
         }
     }
 }
+
+/// Runs on machines with a sound card. Without one, only the refusal is checked.
+@timeout(ms: 30000)
+test "sound devices are listed, selected and send a microphone track" {
+    provide { Native } {
+        match try Factory.new(include_loopback: true, sound: .System) {
+            .Err(e) => assert e is .Unavailable { .. },
+            .Ok(factory) => {
+                defer factory.close()
+                let mics = factory.devices(.Microphone)
+                let speakers = factory.devices(.Speaker)
+                assert (try factory.select_device(.Speaker, 9999)) is .Err(Error.NotFound)
+                if mics.len() == 0 || speakers.len() == 0 { return }
+                for i in 0..mics.len() { factory.select_device(.Microphone, i.to_u32())? }
+                for i in 0..speakers.len() { factory.select_device(.Speaker, i.to_u32())? }
+
+                let peer = factory.peer(.{})?
+                defer peer.close()
+                let mic = peer.add_microphone("mic", .{})?
+                peer.mute(mic, true)?
+                assert (try peer.write_audio(mic, [0, 0])) is .Err(Error.NotFound)
+
+                // Switching while both directions are running.
+                let other = factory.peer(.{})?
+                defer other.close()
+                let _ = other.add_microphone("mic", .{})?
+                let sp = Side {}
+                let so = Side {}
+                negotiate(peer, other)?
+                for _ in 0..500 {
+                    pump(mut peer, mut sp, mut other, mut so)?
+                    if sp.connected && so.connected && so.track.is_some() { break }
+                }
+                let .Some(track) = so.track else { return assert false }
+                let heard: Vec<i16> = []
+                assert other.read_audio(track, 5000, mut heard)?.is_some()
+                for i in 0..mics.len() { factory.select_device(.Microphone, i.to_u32())? }
+                for i in 0..speakers.len() { factory.select_device(.Speaker, i.to_u32())? }
+                // More than the second that may still be queued from before the switch.
+                for _ in 0..150 { assert other.read_audio(track, 2000, mut heard)?.is_some() }
+            }
+        }
+    }
+}
+
+@timeout(ms: 30000)
+test "without system sound there are no devices and no microphone" {
+    provide { Native } {
+        let peer = lone_peer()?
+        defer peer.close()
+        assert (try peer.add_microphone("mic", .{})) is .Err(Error.Refused { .. })
+        let factory = Factory.new(.{})?
+        defer factory.close()
+        assert factory.devices(.Speaker).len() == 0
+    }
+}

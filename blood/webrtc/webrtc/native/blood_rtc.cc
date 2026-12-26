@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -19,6 +20,8 @@
 #include <utility>
 #include <vector>
 
+#include "api/audio/builtin_audio_processing_builder.h"
+#include "api/audio/create_audio_device_module.h"
 #include "api/audio_codecs/builtin_audio_decoder_factory.h"
 #include "api/audio_codecs/builtin_audio_encoder_factory.h"
 #include "api/audio_options.h"
@@ -55,6 +58,13 @@ constexpr size_t kPlayoutChannels = 2;
 
 std::string Str(const uint8_t* p, size_t n) {
   return n == 0 ? std::string() : std::string(reinterpret_cast<const char*>(p), n);
+}
+
+// Returns how much fitted.
+size_t CopyOut(absl::string_view s, uint8_t* out, size_t cap) {
+  const size_t n = std::min(s.size(), cap);
+  if (n > 0) memcpy(out, s.data(), n);
+  return n;
 }
 
 // ---------------------------------------------------------------- audio out
@@ -118,6 +128,8 @@ class PushSource : public webrtc::AudioSourceInterface {
   }
   SourceState state() const override { return kLive; }
   bool remote() const override { return false; }
+  // Otherwise WebRTC would mix the microphone into this track.
+  bool is_external_source() const override { return true; }
   void RegisterObserver(webrtc::ObserverInterface*) override {}
   void UnregisterObserver(webrtc::ObserverInterface*) override {}
 
@@ -179,33 +191,67 @@ class PullSink : public webrtc::AudioTrackSinkInterface {
 
 // -------------------------------------------------------------------- clock
 
-// Stands in for a sound card: asks WebRTC for 10 ms of sound every 10 ms, which
-// is what makes it decode and hand out what the remote side sends, and drives
-// the push sources by the same clock.
-class ClockDevice
-    : public webrtc::webrtc_impl::AudioDeviceModuleDefault<webrtc::AudioDeviceModule> {
+// Calls back every 10 ms on a thread of its own.
+class Clock {
  public:
-  explicit ClockDevice(const webrtc::Environment& env)
-      : queue_(env.task_queue_factory().CreateTaskQueue(
-            "blood_rtc_audio", webrtc::TaskQueueFactory::Priority::HIGH)) {
+  Clock(const webrtc::Environment& env, const char* name, std::function<void()> tick)
+      : tick_(std::move(tick)),
+        queue_(env.task_queue_factory().CreateTaskQueue(
+            name, webrtc::TaskQueueFactory::Priority::HIGH)) {
     webrtc::RepeatingTaskHandle::Start(
         queue_.get(),
         [this] {
-          Tick();
+          tick_();
           return webrtc::TimeDelta::Millis(10);
         },
         webrtc::TaskQueueBase::DelayPrecision::kHigh);
   }
-  ~ClockDevice() override { queue_ = nullptr; }  // waits for a running tick
+
+ private:
+  const std::function<void()> tick_;
+  // Last, so that it goes first: its destructor waits for a running tick.
+  std::unique_ptr<webrtc::TaskQueueBase, webrtc::TaskQueueDeleter> queue_;
+};
+
+// Drives every push source.
+class Sources {
+ public:
+  explicit Sources(const webrtc::Environment& env)
+      : clock_(env, "blood_rtc_push", [this] { Tick(); }) {}
 
   void Add(scoped_refptr<PushSource> source) {
-    std::lock_guard<std::mutex> lock(sources_mu_);
+    std::lock_guard<std::mutex> lock(mu_);
     sources_.push_back(std::move(source));
   }
   void Remove(const PushSource* source) {
-    std::lock_guard<std::mutex> lock(sources_mu_);
+    std::lock_guard<std::mutex> lock(mu_);
     std::erase_if(sources_, [&](const auto& s) { return s.get() == source; });
   }
+
+ private:
+  void Tick() {
+    std::vector<scoped_refptr<PushSource>> sources;
+    {
+      std::lock_guard<std::mutex> lock(mu_);
+      sources = sources_;
+    }
+    for (auto& s : sources) s->Tick();
+  }
+
+  std::mutex mu_;
+  std::vector<scoped_refptr<PushSource>> sources_;
+  Clock clock_;
+};
+
+// ------------------------------------------------------------ sound devices
+
+// Stands in for a sound card: asks WebRTC for 10 ms of sound every 10 ms, which
+// is what makes it decode and hand out what the remote side sends.
+class ProgramDevice
+    : public webrtc::webrtc_impl::AudioDeviceModuleDefault<webrtc::AudioDeviceModule> {
+ public:
+  explicit ProgramDevice(const webrtc::Environment& env)
+      : clock_(env, "blood_rtc_play", [this] { Tick(); }) {}
 
   int32_t RegisterAudioCallback(webrtc::AudioTransport* transport) override {
     std::lock_guard<std::mutex> lock(mu_);
@@ -234,13 +280,6 @@ class ClockDevice
     return 0;
   }
   void Tick() {
-    std::vector<scoped_refptr<PushSource>> sources;
-    {
-      std::lock_guard<std::mutex> lock(sources_mu_);
-      sources = sources_;
-    }
-    for (auto& s : sources) s->Tick();
-
     std::lock_guard<std::mutex> lock(mu_);
     if (!playing_ || !transport_) return;
     int16_t buf[kPlayoutRate / 100 * kPlayoutChannels];
@@ -253,9 +292,7 @@ class ClockDevice
   mutable std::mutex mu_;
   webrtc::AudioTransport* transport_ = nullptr;
   bool playing_ = false;
-  std::mutex sources_mu_;
-  std::vector<scoped_refptr<PushSource>> sources_;
-  std::unique_ptr<webrtc::TaskQueueBase, webrtc::TaskQueueDeleter> queue_;
+  Clock clock_;
 };
 
 // ------------------------------------------------------------------ factory
@@ -264,15 +301,18 @@ struct Factory {
   std::unique_ptr<webrtc::Thread> network;
   std::unique_ptr<webrtc::Thread> worker;
   std::unique_ptr<webrtc::Thread> signaling;
-  scoped_refptr<ClockDevice> clock;
+  std::unique_ptr<Sources> sources;
+  scoped_refptr<webrtc::AudioDeviceModule> device;  // worker thread only
   scoped_refptr<webrtc::PeerConnectionFactoryInterface> pcf;
+  bool system_sound = false;
 
-  bool Init(bool loopback) {
+  // Returns what went wrong, or nothing.
+  std::string Init(bool loopback, bool system) {
     // WebRTC logs every step to stderr by default, ICE passwords included.
     webrtc::LogMessage::SetLogToStderr(false);
     webrtc::LogMessage::LogToDebug(webrtc::LS_NONE);
     static const bool ssl = webrtc::InitializeSSL();
-    if (!ssl) return false;
+    if (!ssl) return "could not start BoringSSL";
 
     network = webrtc::Thread::CreateWithSocketServer();
     worker = webrtc::Thread::Create();
@@ -280,10 +320,21 @@ struct Factory {
     network->SetName("blood_rtc_net", nullptr);
     worker->SetName("blood_rtc_work", nullptr);
     signaling->SetName("blood_rtc_sig", nullptr);
-    if (!network->Start() || !worker->Start() || !signaling->Start()) return false;
+    if (!network->Start() || !worker->Start() || !signaling->Start()) {
+      return "could not start WebRTC's threads";
+    }
 
     const webrtc::Environment env = webrtc::CreateEnvironment();
-    clock = webrtc::make_ref_counted<ClockDevice>(env);
+    system_sound = system;
+    const bool device_ok = worker->BlockingCall([&] {
+      if (!system) {
+        device = webrtc::make_ref_counted<ProgramDevice>(env);
+        return true;
+      }
+      device = webrtc::CreateAudioDeviceModule(env, webrtc::AudioDeviceModule::kPlatformDefaultAudio);
+      return device && device->Init() == 0;
+    });
+    if (!device_ok) return "no sound system found";
 
     webrtc::PeerConnectionFactoryDependencies deps;
     deps.network_thread = network.get();
@@ -291,24 +342,71 @@ struct Factory {
     deps.signaling_thread = signaling.get();
     deps.socket_factory = network->socketserver();
     deps.env = env;
-    deps.adm = clock;
+    deps.adm = device;
     deps.audio_encoder_factory = webrtc::CreateBuiltinAudioEncoderFactory();
     deps.audio_decoder_factory = webrtc::CreateBuiltinAudioDecoderFactory();
+    if (system) {
+      deps.audio_processing_builder = std::make_unique<webrtc::BuiltinAudioProcessingBuilder>();
+    }
     webrtc::EnableMedia(deps);
     pcf = webrtc::CreateModularPeerConnectionFactory(std::move(deps));
-    if (!pcf) return false;
+    if (!pcf) return "could not start WebRTC";
+    sources = std::make_unique<Sources>(env);
 
     if (loopback) {
       webrtc::PeerConnectionFactoryInterface::Options options;
       options.network_ignore_mask = 0;
       pcf->SetOptions(options);
     }
-    return true;
+    return "";
   }
 
   ~Factory() {
+    sources = nullptr;
     pcf = nullptr;
-    clock = nullptr;
+    if (device) worker->BlockingCall([this] { device = nullptr; });
+  }
+
+  int32_t DeviceCount(bool speakers) {
+    return worker->BlockingCall([&]() -> int32_t {
+      const int n = speakers ? device->PlayoutDevices() : device->RecordingDevices();
+      return std::max(0, n);
+    });
+  }
+
+  std::optional<std::string> DeviceName(bool speakers, uint16_t index) {
+    return worker->BlockingCall([&]() -> std::optional<std::string> {
+      char name[webrtc::kAdmMaxDeviceNameSize] = {};
+      char guid[webrtc::kAdmMaxGuidSize] = {};
+      const int rc = speakers ? device->PlayoutDeviceName(index, name, guid)
+                              : device->RecordingDeviceName(index, name, guid);
+      if (rc != 0) return std::nullopt;
+      return std::string(name, strnlen(name, sizeof(name)));
+    });
+  }
+
+  // A device cannot be exchanged while it runs, so a running one is stopped and
+  // started again.
+  bool SelectDevice(bool speakers, uint16_t index) {
+    return worker->BlockingCall([&] {
+      auto& d = *device;
+      if (speakers) {
+        const bool on = d.Playing();
+        if (d.PlayoutIsInitialized()) d.StopPlayout();
+        if (d.SetPlayoutDevice(index) != 0 || d.InitSpeaker() != 0) return false;
+        bool stereo = false;
+        d.StereoPlayoutIsAvailable(&stereo);
+        d.SetStereoPlayout(stereo);
+        return !on || (d.InitPlayout() == 0 && d.StartPlayout() == 0);
+      }
+      const bool on = d.Recording();
+      if (d.RecordingIsInitialized()) d.StopRecording();
+      if (d.SetRecordingDevice(index) != 0 || d.InitMicrophone() != 0) return false;
+      bool stereo = false;
+      d.StereoRecordingIsAvailable(&stereo);
+      d.SetStereoRecording(stereo);
+      return !on || (d.InitRecording() == 0 && d.StartRecording() == 0);
+    });
   }
 };
 
@@ -511,7 +609,9 @@ struct brtc_peer : public webrtc::PeerConnectionObserver {
     // No callback adds to the maps once the connection is closed.
     for (auto& [id, c] : channels) c->Stop();
     for (auto& [id, r] : remote_audio) r.track->RemoveSink(r.sink.get());
-    for (auto& [id, l] : local_audio) factory->clock->Remove(l.source.get());
+    for (auto& [id, l] : local_audio) {
+      if (l.source) factory->sources->Remove(l.source.get());
+    }
     local_audio.clear();
     remote_audio.clear();
     pc = nullptr;  // blocks until the signaling thread has let go of `this`
@@ -604,10 +704,41 @@ struct brtc_peer : public webrtc::PeerConnectionObserver {
 
 extern "C" {
 
-brtc_factory* blood_rtc_factory_new(uint32_t include_loopback) {
+brtc_factory* blood_rtc_factory_new(uint32_t include_loopback, uint32_t system_sound,
+                                    uint8_t* err, size_t err_cap, size_t* err_len) {
+  *err_len = 0;
   auto impl = std::make_shared<Factory>();
-  if (!impl->Init(include_loopback != 0)) return nullptr;
+  const std::string why = impl->Init(include_loopback != 0, system_sound != 0);
+  if (!why.empty()) {
+    *err_len = CopyOut(why, err, err_cap);
+    return nullptr;
+  }
   return new brtc_factory{std::move(impl)};
+}
+
+int32_t blood_rtc_device_count(brtc_factory* factory, uint32_t direction) {
+  if (!factory->impl->system_sound) return 0;
+  return factory->impl->DeviceCount(direction != 0);
+}
+
+int32_t blood_rtc_device_name(brtc_factory* factory, uint32_t direction, uint32_t index,
+                              uint8_t* out, size_t cap) {
+  if (index >= static_cast<uint32_t>(blood_rtc_device_count(factory, direction))) {
+    return BRTC_ERR_NOT_FOUND;
+  }
+  const auto name = factory->impl->DeviceName(direction != 0, static_cast<uint16_t>(index));
+  if (!name) return BRTC_ERR_NOT_FOUND;
+  CopyOut(*name, out, cap);
+  return static_cast<int32_t>(name->size());
+}
+
+int32_t blood_rtc_device_select(brtc_factory* factory, uint32_t direction, uint32_t index) {
+  if (index >= static_cast<uint32_t>(blood_rtc_device_count(factory, direction))) {
+    return BRTC_ERR_NOT_FOUND;
+  }
+  return factory->impl->SelectDevice(direction != 0, static_cast<uint16_t>(index))
+             ? BRTC_OK
+             : BRTC_ERR_REFUSED;
 }
 
 void blood_rtc_factory_free(brtc_factory* factory) { delete factory; }
@@ -640,9 +771,7 @@ brtc_peer* blood_rtc_peer_new(brtc_factory* factory, brtc_config* config, uint8_
   auto made = factory->impl->pcf->CreatePeerConnectionOrError(
       config->rtc, webrtc::PeerConnectionDependencies(peer.get()));
   if (!made.ok()) {
-    const std::string why = made.error().message();
-    *err_len = std::min(why.size(), err_cap);
-    if (*err_len > 0) memcpy(err, why.data(), *err_len);
+    *err_len = CopyOut(made.error().message(), err, err_cap);
     return nullptr;
   }
   peer->pc = made.MoveValue();
@@ -657,8 +786,7 @@ void blood_rtc_peer_free(brtc_peer* peer) { delete peer; }
 
 size_t blood_rtc_peer_text(brtc_peer* peer, uint8_t* out, size_t cap) {
   std::lock_guard<std::mutex> lock(peer->text_mu);
-  const size_t n = std::min(cap, peer->text.size());
-  if (n > 0) memcpy(out, peer->text.data(), n);
+  CopyOut(peer->text, out, cap);
   return peer->text.size();
 }
 
@@ -771,7 +899,32 @@ int32_t blood_rtc_audio_add(brtc_peer* peer, const uint8_t* label, size_t label_
   a.track = peer->factory->pcf->CreateAudioTrack(Str(label, label_len), a.source.get());
   auto sender = peer->pc->AddTrack(a.track, {"blood"});
   if (!sender.ok()) return peer->Fail(BRTC_ERR_REFUSED, sender.error().message());
-  peer->factory->clock->Add(a.source);
+  peer->factory->sources->Add(a.source);
+  std::lock_guard<std::mutex> lock(peer->mu);
+  const uint32_t id = peer->next_id++;
+  peer->local_audio[id] = std::move(a);
+  return static_cast<int32_t>(id);
+}
+
+int32_t blood_rtc_microphone_add(brtc_peer* peer, const uint8_t* label, size_t label_len,
+                                 uint32_t echo_cancellation, uint32_t noise_suppression,
+                                 uint32_t gain_control) {
+  if (!peer->factory->system_sound) {
+    return peer->Fail(BRTC_ERR_REFUSED, "the factory was made without system sound");
+  }
+  if (peer->factory->DeviceCount(false) == 0) {
+    return peer->Fail(BRTC_ERR_REFUSED, "no microphone found");
+  }
+  webrtc::AudioOptions options;
+  options.echo_cancellation = echo_cancellation != 0;
+  options.noise_suppression = noise_suppression != 0;
+  options.auto_gain_control = gain_control != 0;
+  options.highpass_filter = true;
+  brtc_peer::LocalAudio a;
+  auto source = peer->factory->pcf->CreateAudioSource(options);
+  a.track = peer->factory->pcf->CreateAudioTrack(Str(label, label_len), source.get());
+  auto sender = peer->pc->AddTrack(a.track, {"blood"});
+  if (!sender.ok()) return peer->Fail(BRTC_ERR_REFUSED, sender.error().message());
   std::lock_guard<std::mutex> lock(peer->mu);
   const uint32_t id = peer->next_id++;
   peer->local_audio[id] = std::move(a);

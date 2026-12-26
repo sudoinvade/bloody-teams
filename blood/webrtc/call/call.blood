@@ -19,7 +19,33 @@ priv const RATE: u64 = 48_000
 priv const SECONDS: u64 = 6
 priv const LONGEST_LINE: u64 = 1_048_576
 
-pub fn meeting_point() -> std.sys.SocketAddr { std.sys.SocketAddr.localhost(7788) }
+priv const PORT: u16 = 7788
+
+/// What the command line asks for: `[--sprechen] [ADDRESS]`.
+pub struct Wishes {
+    /// Use the microphone and the speakers instead of the melody.
+    pub speak: bool = false,
+    pub address: Option<str> = .None,
+}
+
+pub fn wishes() -> Wishes needs { std.sys.Env } {
+    let w = Wishes {}
+    for a in std.os.args() {
+        if a == "--sprechen" { w.speak = true } else { w.address = .Some(a.clone()) }
+    }
+    w
+}
+
+/// Where to wait. Other computers can only call in when it is for a real conversation, because
+/// nothing here checks who is calling.
+pub fn waiting_place(w: Wishes) -> std.sys.SocketAddr {
+    if w.speak { std.sys.SocketAddr.unspecified(PORT) } else { std.sys.SocketAddr.localhost(PORT) }
+}
+
+/// Whom to call: the given address, or this machine.
+pub fn target(w: Wishes) -> std.sys.SocketAddr fails { std.Malformed } {
+    if w.address is .Some(a) { std.sys.SocketAddr.parse_ip(a, PORT)? } else { std.sys.SocketAddr.localhost(PORT) }
+}
 
 pub fn say(line: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     std.sys.Stdio.write_out(std.bytes.of_str("$line\n").view_of())?
@@ -37,14 +63,14 @@ priv struct Seen {
 }
 
 /// Connects over `wire`, plays a melody, records the other side and hangs up.
-pub fn run(wire: std.os.Fd, role: Role) needs { webrtc.Native, std.sys.Net, std.sys.Fs, std.sys.Stdio } fails { webrtc.Error, std.sys.IoError, std.json.Bad, std.Malformed, Problem } {
-    let factory = webrtc.Factory.new(include_loopback: true)?
+pub fn run(wire: std.os.Fd, role: Role, w: Wishes) needs { webrtc.Native, std.sys.Net, std.sys.Fs, std.sys.Stdio } fails { webrtc.Error, std.sys.IoError, std.json.Bad, std.Malformed, Problem } {
+    let factory = webrtc.Factory.new(include_loopback: true, sound: if w.speak { webrtc.Sound.System } else { webrtc.Sound.Program })?
     defer factory.close()
     let peer = factory.peer(.{})?
     defer peer.close()
     let seen = Seen {}
 
-    let mic = peer.add_audio("mic", RATE.to_u32(), 1)?
+    let mic = if w.speak { peer.add_microphone("mic", .{})? } else { peer.add_audio("mic", RATE.to_u32(), 1)? }
     if role == .Dial {
         let _ = peer.open_channel("chat", .{})?
         let offer = peer.create_offer()?
@@ -57,7 +83,14 @@ pub fn run(wire: std.os.Fd, role: Role) needs { webrtc.Native, std.sys.Net, std.
         peer.set_local(answer)?
         invite(wire, mut peer, mut seen, role, move answer)?
     }
-    talk(mut peer, mut seen, mic, role)?
+    let voice = wait_for_voice(mut peer, mut seen, role)?
+    if w.speak {
+        say("${role.name()}: ihr könnt sprechen, Strg+C legt auf")?
+        while !seen.ended { listen_up(mut peer, mut seen, role, 200)? }
+        say("${role.name()}: aufgelegt")?
+    } else {
+        play_and_record(mut peer, mut seen, mic, voice, role)?
+    }
 }
 
 /// Waits until this side knows all its addresses and sends them along with `description`.
@@ -110,14 +143,17 @@ priv fn listen_up(mut peer: webrtc.Peer, mut seen: Seen, role: Role, patience_ms
     }
 }
 
-priv fn talk(mut peer: webrtc.Peer, mut seen: Seen, mic: webrtc.LocalTrack, role: Role) needs { webrtc.Native, std.sys.Fs, std.sys.Stdio } fails { webrtc.Error, std.sys.IoError, Problem } {
+priv fn wait_for_voice(mut peer: webrtc.Peer, mut seen: Seen, role: Role) -> webrtc.RemoteTrack needs { webrtc.Native, std.sys.Stdio } fails { webrtc.Error, std.sys.IoError, Problem } {
     for _ in 0..1000 {
         if seen.connected && seen.voice.is_some() { break }
         listen_up(mut peer, mut seen, role, 10)?
     }
-    let .Some(voice) = seen.voice else { fail Problem.NoAnswer }
     if !seen.connected { fail Problem.NoAnswer }
+    let .Some(voice) = seen.voice else { fail Problem.NoAnswer }
+    voice
+}
 
+priv fn play_and_record(mut peer: webrtc.Peer, mut seen: Seen, mic: webrtc.LocalTrack, voice: webrtc.RemoteTrack, role: Role) needs { webrtc.Native, std.sys.Fs, std.sys.Stdio } fails { webrtc.Error, std.sys.IoError, Problem } {
     let song = melody(if role == .Dial { DIAL_NOTES } else { ANSWER_NOTES })
     let sent: u64 = 0
     let heard: Vec<i16> = []

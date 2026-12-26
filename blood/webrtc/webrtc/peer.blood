@@ -13,6 +13,7 @@ pub linear struct Factory {
 pub struct FactoryOptions {
     /// Also offer 127.0.0.1, so that two programs on one machine connect without a network.
     pub include_loopback: bool = false,
+    pub sound: Sound = .Program,
 }
 
 /// One connection to one other side.
@@ -24,7 +25,12 @@ pub linear struct Peer {
 priv fn flag(on: bool) -> u32 { if on { 1 } else { 0 } }
 
 pub fn Factory.new(options: FactoryOptions) -> Factory needs { Native } fails { Error } {
-    let .Some(ptr) = Native.factory_new(flag(options.include_loopback)) else { fail Error.Unavailable }
+    let err = std.bytes.Bytes.zeroed(512)
+    let err_len = std.ffi.CSize.from_u64(0)
+    let system = options.sound == Sound.System
+    let .Some(ptr) = Native.factory_new(flag(options.include_loopback), flag(system), mut err.slice_mut(0, 512), mut err_len) else {
+        fail Error.Unavailable { reason: lossy(err.view_of()[0..err_len.to_u64()]) }
+    }
     Factory { ptr }
 }
 
@@ -32,6 +38,27 @@ pub fn Factory.new(options: FactoryOptions) -> Factory needs { Native } fails { 
 pub fn Factory.close(move factory: Factory) needs { Native } {
     let Factory { ptr } = move factory
     Native.factory_free(ptr)
+}
+
+/// The names of the microphones or speakers, in the order `select_device` counts them. Empty
+/// without `Sound.System`.
+pub fn Factory.devices(factory: Factory, device: Device) -> Vec<str> needs { Native } {
+    let names: Vec<str> = []
+    let count = std.num.max(Native.device_count(factory.ptr, device.raw()), 0).to_u32()
+    for i in 0..count {
+        let out = std.bytes.Bytes.zeroed(128)
+        let size = Native.device_name(factory.ptr, device.raw(), i, mut out.slice_mut(0, 128))
+        // A device that was unplugged just now keeps its place, so that the numbers stay right.
+        names.push(if size < 0 { "" } else { lossy(out.view_of()[0..std.num.min(size.to_u64(), 128)]) })
+    }
+    names
+}
+
+/// Switches to another microphone or speaker, during a call too.
+pub fn Factory.select_device(factory: Factory, device: Device, index: u32) needs { Native } fails { Error } {
+    let rc = Native.device_select(factory.ptr, device.raw(), index)
+    if rc == RTC_ERR_NOT_FOUND { fail Error.NotFound }
+    if rc < 0 { fail Error.Refused { reason: "the sound system refused the device" } }
 }
 
 pub fn Factory.peer(factory: Factory, config: Config) -> Peer needs { Native } fails { Error } {
@@ -148,6 +175,20 @@ pub fn Peer.add_audio(peer: Peer, label: str, sample_rate: u32, channels: u32) -
     LocalTrack { raw: rc.to_u32(), channels }
 }
 
+/// Adds a track that sends what the selected microphone hears. Needs `Sound.System`. Add it
+/// before you make the offer or answer. `write_audio` does not work on it, `mute` does.
+pub fn Peer.add_microphone(peer: Peer, label: str, options: MicrophoneOptions) -> LocalTrack needs { Native } fails { Error } {
+    let rc = Native.microphone_add(
+        peer.ptr,
+        std.bytes.of_str(label).view_of(),
+        flag(options.echo_cancellation),
+        flag(options.noise_suppression),
+        flag(options.gain_control),
+    )
+    checked(peer, rc)?
+    LocalTrack { raw: rc.to_u32(), channels: 1 }
+}
+
 /// Queues samples (stereo: left, right, left, ...) and returns how many fitted. The queue holds
 /// one second and is sent in real time. When it runs empty the other side hears silence.
 pub fn Peer.write_audio(peer: Peer, track: LocalTrack, pcm: [i16]) -> u64 needs { Native } fails { Error } {
@@ -206,6 +247,8 @@ priv fn lossy(b: [u8]) -> str {
 priv fn DescriptionKind.raw(k: DescriptionKind) -> u32 {
     match k { .Offer => 0, .Answer => 1, .ProvisionalAnswer => 2, .Rollback => 3 }
 }
+
+priv fn Device.raw(d: Device) -> u32 { if d == .Microphone { 0 } else { 1 } }
 
 priv fn decode_event(raw: RawEvent, text1: [u8], text2: [u8]) -> Event fails { Error } {
     match raw.kind {

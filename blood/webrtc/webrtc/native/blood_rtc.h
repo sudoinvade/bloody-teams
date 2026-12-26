@@ -64,9 +64,20 @@ typedef struct {
   uint32_t dropped; /* 10 ms frames lost since the previous read */
 } brtc_audio_info;
 
-/* include_loopback = 1 also offers 127.0.0.1, for two programs on one offline machine. */
-BRTC_API brtc_factory *blood_rtc_factory_new(uint32_t include_loopback);
+/* include_loopback = 1 also offers 127.0.0.1, for two programs on one offline machine.
+ * system_sound = 1 plays remote tracks on the speakers and allows blood_rtc_microphone_add.
+ * NULL on failure, with the reason in err. */
+BRTC_API brtc_factory *blood_rtc_factory_new(uint32_t include_loopback, uint32_t system_sound,
+                                             uint8_t *err, size_t err_cap, size_t *err_len);
 BRTC_API void blood_rtc_factory_free(brtc_factory *factory);
+
+/* Sound devices, with system_sound only. direction: 0 microphones, 1 speakers. */
+BRTC_API int32_t blood_rtc_device_count(brtc_factory *factory, uint32_t direction);
+/* Copies the name and returns its full length. */
+BRTC_API int32_t blood_rtc_device_name(brtc_factory *factory, uint32_t direction, uint32_t index,
+                                       uint8_t *out, size_t cap);
+/* Also works during a call. */
+BRTC_API int32_t blood_rtc_device_select(brtc_factory *factory, uint32_t direction, uint32_t index);
 
 BRTC_API brtc_config *blood_rtc_config_new(uint32_t relay_only);
 BRTC_API void blood_rtc_config_add_ice_server(brtc_config *config, const uint8_t *url, size_t url_len,
@@ -108,6 +119,10 @@ BRTC_API int32_t blood_rtc_channel_close(brtc_peer *peer, uint32_t id);
 /* Returns the track id. */
 BRTC_API int32_t blood_rtc_audio_add(brtc_peer *peer, const uint8_t *label, size_t label_len,
                                      uint32_t sample_rate, uint32_t channels);
+/* A track fed by the selected microphone. Returns the track id. */
+BRTC_API int32_t blood_rtc_microphone_add(brtc_peer *peer, const uint8_t *label, size_t label_len,
+                                          uint32_t echo_cancellation, uint32_t noise_suppression,
+                                          uint32_t gain_control);
 /* Queues interleaved samples, played out in real time. Returns how many fitted. */
 BRTC_API int32_t blood_rtc_audio_write(brtc_peer *peer, uint32_t id, const int16_t *pcm, size_t len);
 /* Samples still waiting to be sent. */

@@ -13,6 +13,9 @@ Package {
         symbols: [
             "blood_rtc_factory_new",
             "blood_rtc_factory_free",
+            "blood_rtc_device_count",
+            "blood_rtc_device_name",
+            "blood_rtc_device_select",
             "blood_rtc_config_new",
             "blood_rtc_config_add_ice_server",
             "blood_rtc_config_free",
@@ -29,6 +32,7 @@ Package {
             "blood_rtc_channel_send",
             "blood_rtc_channel_close",
             "blood_rtc_audio_add",
+            "blood_rtc_microphone_add",
             "blood_rtc_audio_write",
             "blood_rtc_audio_queued",
             "blood_rtc_audio_enable",

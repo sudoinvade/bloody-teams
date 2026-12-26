@@ -92,6 +92,29 @@ pub struct ChannelOptions {
     pub max_retransmits: Option<u32> = .None,
 }
 
+/// Where sound comes from and goes to.
+@derive(Copy, Eq, Show)
+pub enum Sound {
+    /// The program's own samples: `Peer.add_audio` and `Peer.read_audio`. Needs no sound card.
+    Program,
+    /// Remote tracks play on the speakers by themselves and `Peer.add_microphone` works. The
+    /// functions for samples go on working too.
+    System,
+}
+
+/// A direction of the sound card.
+@derive(Copy, Eq, Show)
+pub enum Device { Microphone, Speaker }
+
+/// What WebRTC does to the microphone's sound. Leave echo cancellation on unless the other
+/// side is only heard through headphones.
+@derive(Copy)
+pub struct MicrophoneOptions {
+    pub echo_cancellation: bool = true,
+    pub noise_suppression: bool = true,
+    pub gain_control: bool = true,
+}
+
 /// Describes the 10 ms of sound `Peer.read_audio` put into its buffer.
 @derive(Copy, Eq, Show)
 pub struct AudioFrame {
@@ -103,8 +126,8 @@ pub struct AudioFrame {
 
 @derive(Eq, Show)
 pub enum Error {
-    /// The native library could not start.
-    Unavailable,
+    /// The native library or the sound system could not start.
+    Unavailable { reason: str },
     /// WebRTC refused the call, and says why.
     Refused { reason: str },
     /// The channel or track belongs to another `Peer`.

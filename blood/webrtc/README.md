@@ -19,6 +19,16 @@ blood run call.dial.main
 
 Each plays a melody, sends a text and writes what it heard to `out/`.
 
+To talk to each other, with microphone and speakers, also between two computers in one network:
+
+```sh
+blood run call.answer.main -- --sprechen
+blood run call.dial.main -- --sprechen 192.168.1.20   # the address of the other computer
+```
+
+While it waits with `--sprechen`, the program takes a call from anyone in the network, and the
+exchange that sets up the call is not protected. It is an example, not a telephone.
+
 ## Using it
 
 ```blood
@@ -39,6 +49,12 @@ provide { webrtc.Native } {
 Nothing calls back into Blood. WebRTC works on its own threads, and `next_event` and `read_audio`
 hand out what has happened since. `write_audio` queues up to a second and is sent in real time.
 
+For a real conversation, make the factory with `sound: .System` and use `add_microphone` instead
+of `add_audio`. Remote tracks then play on the speakers by themselves. Echo cancellation, noise
+suppression and gain control are on by default. `devices` and `select_device` choose the
+microphone and speakers, during a call too. On Linux this needs PulseAudio or PipeWire's
+replacement for it, or ALSA.
+
 ## Layout
 
 | Path | What it is |
@@ -55,10 +71,10 @@ SHA-256, and the same one Rusty Teams uses.
 
 ## Not there yet
 
-- Microphone and speakers: programs hand over and receive samples.
+- A test with real sound hardware: microphone, speakers and echo cancellation were tested with
+  PulseAudio's virtual devices.
 - Video: a video track is announced as an event, but calls negotiate audio and data only.
 - macOS and Windows. Linux arm64 is in the build script but untested.
-- Echo cancellation, noise suppression and gain control, which matter once a microphone is used.
 - `blood pkg add` from Git: the archive is built locally and not part of the repository.
 
 ## Trust

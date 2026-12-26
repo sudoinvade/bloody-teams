@@ -31,8 +31,12 @@ priv struct RawAudioInfo {
 
 /// The native library. Wire `provide { webrtc.Native }` at a program root or in a test.
 pub shareable extern service Native {
-    priv fn factory_new(include_loopback: u32) -> Option<std.ffi.MutPtr<u8>> = "blood_rtc_factory_new"
+    priv fn factory_new(include_loopback: u32, system_sound: u32, mut err: [u8], mut err_len: std.ffi.CSize) -> Option<std.ffi.MutPtr<u8>> = "blood_rtc_factory_new"
     priv fn factory_free(factory: std.ffi.MutPtr<u8>) = "blood_rtc_factory_free"
+
+    priv fn device_count(factory: std.ffi.MutPtr<u8>, direction: u32) -> i32 = "blood_rtc_device_count"
+    priv fn device_name(factory: std.ffi.MutPtr<u8>, direction: u32, index: u32, mut out: [u8]) -> i32 = "blood_rtc_device_name"
+    priv fn device_select(factory: std.ffi.MutPtr<u8>, direction: u32, index: u32) -> i32 = "blood_rtc_device_select"
 
     priv fn config_new(relay_only: u32) -> std.ffi.MutPtr<u8> = "blood_rtc_config_new"
     priv fn config_add_ice_server(config: std.ffi.MutPtr<u8>, url: [u8], user: [u8], password: [u8]) = "blood_rtc_config_add_ice_server"
@@ -58,6 +62,7 @@ pub shareable extern service Native {
     priv fn channel_close(peer: std.ffi.MutPtr<u8>, id: u32) -> i32 = "blood_rtc_channel_close"
 
     priv fn audio_add(peer: std.ffi.MutPtr<u8>, label: [u8], sample_rate: u32, channels: u32) -> i32 = "blood_rtc_audio_add"
+    priv fn microphone_add(peer: std.ffi.MutPtr<u8>, label: [u8], echo_cancellation: u32, noise_suppression: u32, gain_control: u32) -> i32 = "blood_rtc_microphone_add"
     priv fn audio_write(peer: std.ffi.MutPtr<u8>, id: u32, pcm: [i16]) -> i32 = "blood_rtc_audio_write"
     priv fn audio_queued(peer: std.ffi.MutPtr<u8>, id: u32) -> i32 = "blood_rtc_audio_queued"
     priv fn audio_enable(peer: std.ffi.MutPtr<u8>, id: u32, enabled: u32) -> i32 = "blood_rtc_audio_enable"

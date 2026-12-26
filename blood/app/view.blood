@@ -1,383 +1,97 @@
-/// The window: chats on the left, the open conversation on the right.
+/// The window: a bar on top, the areas of Teams on the left, and the area that is open.
 namespace teams.app
 
-const SIDEBAR: f32 = 320.0
-const HEADER: f32 = 60.0
-const COMPOSER: f32 = 66.0
-const NOTICE: f32 = 30.0
-const EDGE: f32 = 20.0
-const AVATAR: f32 = 32.0
-const GAP: f32 = 10.0
-const BUBBLE_PAD_X: f32 = 12.0
-const BUBBLE_PAD_Y: f32 = 8.0
-const NAME_ROW: f32 = 20.0
-const REACTION_ROW: f32 = 26.0
-const DAY_ROW: f32 = 40.0
-const ROW_GAP: f32 = 10.0
-const GROUP_GAP: f32 = 3.0
-const GROUP_MS: i64 = 300_000
-const MAX_BUBBLE: f32 = 560.0
-
-const INK: u32 = 0xf2eeee
-const SOFT: u32 = 0xa89d9e
-const FAINT: u32 = 0x7d7274
-const BG: u32 = 0x151112
-const PANEL: u32 = 0x1c1617
-const RAISED: u32 = 0x282021
-const HOVER: u32 = 0x2f2526
-const EDGE_LINE: u32 = 0x35292b
-const MINE: u32 = 0x5a1a20
-const BLOOD: u32 = 0xc8202f
-const LINK: u32 = 0xff8b8b
-const CODE_BG: u32 = 0x0f0c0d
-const TARGET: u32 = 0xe0a030
-const AVATAR_COLORS: [u32; 6] = [0x8c2f39, 0x2f5d8c, 0x3d7a52, 0x7a5a2b, 0x6a3f8a, 0x2b7a7a]
-
-/// A message with its text laid out, so that its height is known before it is drawn.
-struct Bubble {
-    ix: u64
-    lines: Vec<Line>
-    day: bool
-    /// The first of several from one person in a row shows the name.
-    head: bool
-    mine: bool
-    height: f32
-}
-
-fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
-
-priv fn ink<Msg>(mut v: ui.View<Msg>, hex: u32, size: f32, face: u8) -> ui.StyleId {
-    v.style(ui.Style { color: .Some(rgb(hex)), font: ui.Font.sized(size, face) })
-}
-
-/// One line of text that ends in "…" where its room does. Letters are measured one by one,
-/// as the toolkit remembers a limited number of measured texts.
-priv fn one_line<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32) -> str {
-    let out = ""
-    let used = v.measure_text("…", font)
-    let flat = text.replace("\n", " ")
-    for c in flat.chars() {
-        let letter = ""
-        std.text.push_char(mut letter, c)
-        used += v.measure_text(letter, font)
-        if used > room { return "${out.trim_end()}…" }
-        out = "$out$letter"
-    }
-    flat
-}
-
-/// Empty room of a given size.
-priv fn blank(mut v: ui.View<Msg>, key: str, width: f32, height: f32) {
-    v.rect(key, ui.Box { w: .Fixed(width), h: .Fixed(height), style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
-}
+const TOP: f32 = 46.0
+const RAIL: f32 = 68.0
+const FRAME: f32 = 6.0
+const SEARCH: f32 = 420.0
 
 fn draw(s: State, mut v: ui.View<Msg>) {
     let root = v.style(ui.Style { bg: .Some(rgb(BG)) })
-    v.row("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        draw_sidebar(s, mut v)
-        draw_conversation(s, mut v)
+    let width = v.width()
+    let height = v.height()
+    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        draw_top(s, mut v, width)
+        v.row("areas", ui.Box { h: .Fill, gap: FRAME, pad: ui.Insets { left: 0.0, top: 0.0, right: FRAME, bottom: FRAME } }) { mut v =>
+            draw_rail(s, mut v)
+            match s.area {
+                .Chat => {
+                    draw_sidebar(s, mut v)
+                    draw_conversation(s, mut v, std.num.max(width - RAIL - SIDEBAR - 3.0 * FRAME, 200.0), height - TOP - FRAME)
+                }
+                .Activity => empty_area(s, mut v, "activity-on", "Activity", "Mentions, replies and reactions will be here.")
+                .Teams => empty_area(s, mut v, "teams-on", "Teams", "Your teams and their channels will be here.")
+                .Calendar => empty_area(s, mut v, "calendar-on", "Calendar", "Your meetings will be here.")
+                .Calls => empty_area(s, mut v, "calls-on", "Calls", "Calls and their history will be here.")
+            }
+        }
     }
 }
 
-priv fn avatar(mut v: ui.View<Msg>, name: str, size: f32) {
-    let sum: u64 = 0
-    for i in 0..name.len() { sum += name.byte(i).to_u64() }
-    ui.kit.avatar_initials(mut v, "avatar", initials(name), size, rgb(AVATAR_COLORS[sum % AVATAR_COLORS.len]), rgb(0xffffff), .Circle)
-}
-
-priv fn draw_sidebar(s: State, mut v: ui.View<Msg>) {
-    let panel = v.style(ui.Style { bg: .Some(rgb(PANEL)) })
-    let title = ink(mut v, INK, 18.0, ui.FACE_BOLD)
-    let drop = ink(mut v, BLOOD, 18.0, ui.FACE_BOLD)
-    v.col("sidebar", ui.Box { w: .Fixed(SIDEBAR), h: .Fill, style: panel }) { mut v =>
-        v.row("brand", ui.Box { h: .Fixed(HEADER), align: .Center, gap: 6.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
-            v.text("bloody", "Bloody", drop)
-            v.text("teams", "Teams", title)
+priv fn draw_top(s: State, mut v: ui.View<Msg>, width: f32) {
+    let bold = ink(mut v, INK, 14.0, ui.FACE_SEMIBOLD)
+    let demo = ink(mut v, LINK, 11.0, ui.FACE_SEMIBOLD)
+    let badge = v.style(ui.Style { bg: .Some(rgb(BADGE_BG)), corners: .Capsule })
+    let frame = v.style(ui.Style { bg: .Some(rgb(PANEL)), radius: 7.0 })
+    let input = v.style(ui.Style { bg: .Some(rgb(PANEL)), color: .Some(rgb(INK)), pad: ui.Insets.xy(4.0, 0.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let search = std.num.max(std.num.min(SEARCH, width - 480.0), 120.0)
+    // Equal room on both sides keeps the search in the middle.
+    let side = std.num.max((width - search) / 2.0, 0.0)
+    v.row("top", ui.Box { h: .Fixed(TOP), align: .Center }) { mut v =>
+        v.row("brand", ui.Box { w: .Fixed(side), h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            picture(s, mut v, "logo", "logo", 28.0)
+            v.text("name", "Bloody Teams", bold)
+            v.row("demo", ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center, style: badge, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => v.text("label", "Demo", demo) }
         }
-        let input = v.style(ui.Style { bg: .Some(rgb(RAISED)), radius: 8.0, color: .Some(rgb(INK)), pad: ui.Insets.xy(10.0, 0.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-        v.row("search-row", ui.Box { pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-            v.field("search", "Search messages, from:name", s.query, ui.FieldSpec { style: input }, { move text => Msg.Query(text) })
+        v.row("search-frame", ui.Box { w: .Fixed(search), h: .Fixed(32.0), align: .Center, gap: 4.0, style: frame, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            picture(s, mut v, "symbol", "search", 18.0)
+            v.field("search", "Search messages, from:name", s.query, ui.FieldSpec { h: .Fixed(28.0), style: input }, { move text => Msg.Query(text) })
             v.on_key(.Escape, ui.Mods {}, .ClearQuery)
         }
-        blank(mut v, "search-gap", 1.0, 8.0)
-        v.scroll("list", ui.Box { h: .Fill, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-            if s.query.trim().is_empty() { draw_chats(s, mut v) } else { draw_hits(s, mut v) }
+        v.row("me", ui.Box { w: .Fixed(side), h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            person(s, mut v, "avatar", s.me_name, presence_of(s.me), 30.0, BG)
         }
     }
 }
 
-priv fn section(mut v: ui.View<Msg>, key: str, label: str) {
-    let style = ink(mut v, FAINT, 11.5, ui.FACE_SEMIBOLD)
-    v.row(key, ui.Box { h: .Fixed(28.0), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v => v.text("label", label, style) }
+priv fn draw_rail(s: State, mut v: ui.View<Msg>) {
+    let every: Vec<u64> = [ix for ix in 0..s.chats.len()]
+    v.col("rail", ui.Box { w: .Fixed(RAIL), h: .Fill, gap: 4.0, pad: ui.Insets.xy(FRAME, 0.0) }) { mut v =>
+        rail_item(s, mut v, .Activity, "Activity", "activity", 0)
+        rail_item(s, mut v, .Chat, "Chat", "chat", unread_in(s, every))
+        rail_item(s, mut v, .Teams, "Teams", "teams", 0)
+        rail_item(s, mut v, .Calendar, "Calendar", "calendar", 0)
+        rail_item(s, mut v, .Calls, "Calls", "calls", 0)
+    }
 }
 
-priv fn draw_chats(s: State, mut v: ui.View<Msg>) {
-    section(mut v, "chats", "CHATS")
-    for ix in 0..s.chats.len() { if !s.chats[ix].muted { draw_chat(s, mut v, ix) } }
-    section(mut v, "muted", "MUTED")
-    for ix in 0..s.chats.len() { if s.chats[ix].muted { draw_chat(s, mut v, ix) } }
-}
-
-fn preview_of(s: State, chat: teams.store.Chat) -> str {
-    if chat.last_message_deleted { return "This message was deleted" }
-    if chat.last_message_sender_id == s.me { return "You: ${chat.last_message_preview}" }
-    if chat.kind == "oneOnOne" || chat.last_message_sender_name.is_empty() { return chat.last_message_preview.clone() }
-    let first = chat.last_message_sender_name.split(" ")[0].clone()
-    "$first: ${chat.last_message_preview}"
-}
-
-priv fn draw_chat(s: State, mut v: ui.View<Msg>, ix: u64) {
-    let chat = s.chats[ix]
-    let open = chat.id == s.open
-    // A muted chat stays quiet: its unread messages do not stand out.
-    let loud = chat.unread && !chat.muted
-    let row = v.style(ui.Style {
-        radius: 8.0, bg: if open { .Some(rgb(MINE)) } else { .None }, hover_bg: .Some(rgb(if open { MINE } else { HOVER }))
-    })
-    let face = if loud { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
-    let name = ink(mut v, if chat.muted { SOFT } else { INK }, 13.5, face)
-    let soft = ink(mut v, if open { INK } else { SOFT }, 12.0, ui.FACE_REGULAR)
-    let when = short_label(s.chat_times[ix], s.today)
-    let when_w = text_width(mut v, when, ui.Font.sized(12.0, ui.FACE_REGULAR))
-    let room = SIDEBAR - 2.0 * 16.0 - 36.0 - GAP
-    let title = one_line(mut v, chat.title, ui.Font.sized(13.5, face), room - when_w - 8.0)
-    let preview = one_line(mut v, preview_of(s, chat), ui.Font.sized(12.0, ui.FACE_REGULAR), room - 16.0)
-    v.row(chat.id, ui.Box { h: .Fixed(54.0), align: .Center, gap: GAP, style: row, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-        avatar(mut v, chat.title, 36.0)
-        v.col("text", ui.Box { gap: 2.0 }) { mut v =>
-            v.row("top", ui.Box { align: .Center }) { mut v =>
-                v.text("title", title, name)
-                v.space()
-                v.text("when", when, soft)
-            }
-            v.row("bottom", ui.Box { align: .Center }) { mut v =>
-                v.text("preview", preview, soft)
-                v.space()
-                if loud {
-                    let dot = v.style(ui.Style { bg: .Some(rgb(BLOOD)), corners: .Circle })
-                    v.rect("unread", ui.Box { w: .Fixed(9.0), h: .Fixed(9.0), style: dot })
-                }
-            }
+priv fn rail_item(s: State, mut v: ui.View<Msg>, area: Area, label: str, symbol: str, unread: u64) {
+    let on = s.area == area
+    let style = v.style(ui.Style { radius: 9.0, bg: if on { .Some(rgb(RAISED)) } else { .None }, hover_bg: .Some(rgb(if on { RAISED } else { HOVER })) })
+    let text = ink(mut v, if on { LINK } else { SOFT }, 10.5, ui.FACE_MEDIUM)
+    v.col(label, ui.Box { h: .Fixed(54.0), align: .Center, justify: .Center, gap: 3.0, style }) { mut v =>
+        v.stack("symbol", ui.Box { w: .Fixed(46.0), h: .Fixed(25.0) }) { mut v =>
+            v.row("place", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => picture(s, mut v, "picture", if on { "$symbol-on" } else { symbol.clone() }, 24.0) }
+            if unread > 0 { v.row("badge", ui.Box { h: .Hug, justify: .End }) { mut v => count_badge(mut v, "count", unread) } }
         }
+        v.text("label", label, text)
     }
-    v.on_click(.Open(chat.id.clone()))
+    v.on_click(.Go(area))
 }
 
-priv fn draw_hits(s: State, mut v: ui.View<Msg>) {
-    section(mut v, "hits", if s.hits.is_empty() { "NO MESSAGES FOUND" } else { "MESSAGES" })
-    let row = v.style(ui.Style { radius: 8.0, hover_bg: .Some(rgb(HOVER)) })
-    let name = ink(mut v, INK, 13.0, ui.FACE_SEMIBOLD)
-    let soft = ink(mut v, SOFT, 12.0, ui.FACE_REGULAR)
-    for ix in 0..s.hits.len() {
-        let hit = s.hits[ix]
-        let when = short_label(s.hit_times[ix], s.today)
-        let body = one_line(mut v, hit.body, ui.Font.sized(12.0, ui.FACE_REGULAR), SIDEBAR - 2.0 * 16.0)
-        v.col("${hit.conversation_id}/${hit.message_id}", ui.Box { h: .Fixed(48.0), justify: .Center, gap: 2.0, style: row, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-            v.row("top", ui.Box { align: .Center }) { mut v =>
-                v.text("sender", hit.sender_name, name)
-                v.space()
-                v.text("when", when, soft)
-            }
-            v.text("body", body, soft)
-        }
-        v.on_click(.OpenHit { chat: hit.conversation_id.clone(), message: hit.message_id.clone() })
-    }
+priv fn empty_area(s: State, mut v: ui.View<Msg>, symbol: str, title: str, text: str) {
+    let panel = v.style(ui.Style { bg: .Some(rgb(PANEL)), radius: 10.0 })
+    v.col("area", ui.Box { h: .Fill, style: panel }) { mut v => not_built(s, mut v, symbol, title, text) }
 }
 
-priv fn draw_conversation(s: State, mut v: ui.View<Msg>) {
-    let title_style = ink(mut v, INK, 16.0, ui.FACE_SEMIBOLD)
-    let soft = ink(mut v, SOFT, 12.0, ui.FACE_REGULAR)
-    let line = v.style(ui.Style { bg: .Some(rgb(EDGE_LINE)) })
-    let title = match chat_of(s) { .Some(chat) => chat.title.clone(), .None => "" }
-    let width = std.num.max(v.width() - SIDEBAR, 200.0)
-    let notice = if !s.problem.is_empty() { s.problem.clone() } else if s.past { "You see older messages. Click here for the newest." } else { "" }
-    let notice_h = if notice.is_empty() { 0.0 } else { NOTICE }
-    let height = std.num.max(v.height() - HEADER - 1.0 - COMPOSER - notice_h, 0.0)
-    v.col("conversation", ui.Box { h: .Fill }) { mut v =>
-        v.row("header", ui.Box { h: .Fixed(HEADER), align: .Center, gap: GAP, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
-            avatar(mut v, title, 34.0)
-            v.text("title", title, title_style)
-            v.space()
-            v.text("mode", "Demo", soft)
-        }
-        v.rect("line", ui.Box { h: .Fixed(1.0), style: line })
-        draw_messages(s, mut v, width, height)
-        if notice_h > 0.0 {
-            let bad = ink(mut v, LINK, 13.0, ui.FACE_REGULAR)
-            v.row("notice", ui.Box { h: .Fixed(NOTICE), align: .Center, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v => v.text("text", notice, bad) }
-            if s.past { v.on_click(.Open(s.open.clone())) }
-        }
-        draw_composer(s, mut v, title)
+/// Says plainly that a part of Teams is not there yet.
+fn not_built(s: State, mut v: ui.View<Msg>, symbol: str, title: str, text: str) {
+    let big = ink(mut v, INK, 18.0, ui.FACE_SEMIBOLD)
+    let soft = ink(mut v, SOFT, 13.5, ui.FACE_REGULAR)
+    v.col("not-built", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+        picture(s, mut v, "symbol", symbol, 40.0)
+        v.text("title", title, big)
+        v.text("text", text, soft)
+        v.text("state", "This part is not built yet.", soft)
     }
 }
-
-priv fn draw_composer(s: State, mut v: ui.View<Msg>, title: str) {
-    let input = v.style(ui.Style {
-        bg: .Some(rgb(RAISED)), radius: 10.0, border_w: 1.0, border: .Some(rgb(EDGE_LINE)), color: .Some(rgb(INK))
-        pad: ui.Insets.xy(12.0, 0.0), font: ui.Font.sized(14.0, ui.FACE_REGULAR)
-    })
-    let button = ui.kit.ButtonStyle { kind: .Primary, size: .Lg, radius: 10.0, disabled: s.draft.trim().is_empty() }
-    v.row("composer", ui.Box { h: .Fixed(COMPOSER), align: .Center, gap: GAP, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
-        v.field("draft", "Message $title", s.draft, ui.FieldSpec { h: .Fixed(40.0), style: input }, { move text => Msg.Draft(text) })
-        v.on_key(.Enter, ui.Mods {}, .Send)
-        ui.kit.button(mut v, "send", "Send", button, .Dark, .Send)
-    }
-}
-
-priv fn lay_out_bubbles(s: State, mut v: ui.View<Msg>, room: f32) -> Vec<Bubble> {
-    let out: Vec<Bubble> = []
-    for ix in 0..s.messages.len() {
-        let m = s.messages[ix]
-        let day = ix == 0 || !same_day(s.message_times[ix - 1], s.message_times[ix])
-        let head = day || s.messages[ix - 1].sender_id != m.sender_id || m.created_at - s.messages[ix - 1].created_at > GROUP_MS
-        let mine = m.sender_id == s.me
-        let lines = lay_out(mut v, s.bodies[ix], room)
-        let height = lines_height(lines) + 2.0 * BUBBLE_PAD_Y + (if head { NAME_ROW + ROW_GAP } else { GROUP_GAP })
-            + (if day { DAY_ROW } else { 0.0 }) + (if m.reactions.is_empty() { 0.0 } else { REACTION_ROW })
-        out.push(Bubble { ix, lines, day, head, mine, height })
-    }
-    out
-}
-
-/// How far up from the newest message the window looks: where the user scrolled to, or the
-/// search hit in the middle.
-priv fn position(s: State, bubbles: Vec<Bubble>, height: f32, most: f32) -> f32 {
-    let back = s.back
-    if s.target is .Some(id) {
-        let below: f32 = 0.0
-        for b in bubbles {
-            if s.messages[b.ix].message_id == id { below = b.height } else if below > 0.0 { below += b.height }
-        }
-        back = below - height / 2.0
-    }
-    std.num.max(std.num.min(back, most), 0.0)
-}
-
-priv fn draw_messages(s: State, mut v: ui.View<Msg>, width: f32, height: f32) {
-    let room = std.num.min(width - 2.0 * EDGE - AVATAR - GAP - 2.0 * BUBBLE_PAD_X - 40.0, MAX_BUBBLE)
-    let bubbles = lay_out_bubbles(s, mut v, room)
-    let total: f32 = ROW_GAP
-    for b in bubbles { total += b.height }
-    let most = std.num.max(total - height, 0.0)
-    let back = position(s, bubbles, height, most)
-    // Only what is on screen is drawn: `first..end`, with `top` where the first of them starts.
-    let count = bubbles.len()
-    let top = height - total + back
-    let first: u64 = 0
-    while first + 1 < count && top + bubbles[first].height <= 0.0 {
-        top += bubbles[first].height
-        first += 1
-    }
-    let end = first
-    let below = top
-    while end < count && below < height {
-        below += bubbles[end].height
-        end += 1
-    }
-    let at = ui.ListAt { first, end, anchor: first, top, sticky: .None, count }
-    v.col("messages", ui.Box { h: .Fixed(height) }) { mut v =>
-        v.list("rows", ui.Box { h: .Fill }, at) { mut v =>
-            for ix in first..end { draw_bubble(s, mut v, bubbles[ix]) }
-        }
-    }
-    v.on_input({ move e => match e.kind {
-        .Wheel { dx: _, dy, precise: _ } => .Send(.ScrollTo(std.num.max(std.num.min(back - dy, most), 0.0)))
-        _ => .Pass
-    } })
-}
-
-priv fn draw_bubble(s: State, mut v: ui.View<Msg>, b: Bubble) {
-    let m = s.messages[b.ix]
-    let marked = match s.target { .Some(id) => id == m.message_id, .None => false }
-    let soft = ink(mut v, SOFT, 11.5, ui.FACE_REGULAR)
-    let name = ink(mut v, INK, 12.0, ui.FACE_SEMIBOLD)
-    let bubble = v.style(ui.Style {
-        bg: .Some(rgb(if b.mine { MINE } else { RAISED })), radius: 12.0
-        border_w: if marked { 2.0 } else { 0.0 }, border: if marked { .Some(rgb(TARGET)) } else { .None }
-    })
-    let width = std.f32.ceil(lines_width(b.lines)) + 2.0 * BUBBLE_PAD_X + 2.0
-    let when = if m.edited_at.is_some() { "${time_label(s.message_times[b.ix])}  Edited" } else { time_label(s.message_times[b.ix]) }
-    v.col(m.message_id, ui.Box { h: .Fixed(b.height), pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
-        if b.day {
-            v.row("day", ui.Box { h: .Fixed(DAY_ROW), align: .Center, justify: .Center }) { mut v =>
-                v.text("label", day_label(s.message_times[b.ix], s.today), soft)
-            }
-        }
-        blank(mut v, "gap", 1.0, if b.head { ROW_GAP } else { GROUP_GAP })
-        v.row("line", ui.Box { gap: GAP, justify: if b.mine { .End } else { .Start } }) { mut v =>
-            if !b.mine {
-                if b.head { avatar(mut v, m.sender_name, AVATAR) }
-                else { blank(mut v, "no-avatar", AVATAR, 1.0) }
-            }
-            v.col("body", ui.Box { w: .Hug, align: if b.mine { .End } else { .Start } }) { mut v =>
-                if b.head {
-                    v.row("name", ui.Box { w: .Hug, h: .Fixed(NAME_ROW), gap: 8.0 }) { mut v =>
-                        if !b.mine { v.text("sender", m.sender_name, name) }
-                        v.text("when", when, soft)
-                    }
-                }
-                v.col("bubble", ui.Box { w: .Fixed(width), style: bubble, pad: ui.Insets.xy(BUBBLE_PAD_X, BUBBLE_PAD_Y) }) { mut v =>
-                    for at in 0..b.lines.len() { draw_line(mut v, at, b.lines[at], width - 2.0 * BUBBLE_PAD_X) }
-                }
-                if !m.reactions.is_empty() {
-                    v.row("reactions", ui.Box { w: .Hug, h: .Fixed(REACTION_ROW), align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
-                        v.text("label", m.reactions, soft)
-                    }
-                }
-            }
-        }
-    }
-}
-
-priv fn draw_line(mut v: ui.View<Msg>, at: u64, line: Line, width: f32) {
-    let code = v.style(ui.Style { bg: .Some(rgb(CODE_BG)) })
-    let bar = v.style(ui.Style { bg: .Some(rgb(BLOOD)), radius: 1.5 })
-    let rule = v.style(ui.Style { bg: .Some(rgb(FAINT)) })
-    let box = ui.Box { w: .Fixed(width), h: .Fixed(line.height), align: .Center, style: if line.kind is .Code { code } else { ui.StyleId.none() } }
-    v.row_ix(at, box) { mut v =>
-        if line.quoted {
-            v.rect("bar", ui.Box { w: .Fixed(3.0), h: .Fill, style: bar })
-        }
-        let shift = line.indent - (if line.quoted { 3.0 } else { 0.0 })
-        if shift > 0.0 { blank(mut v, "indent", shift, 1.0) }
-        if line.kind is .Rule { v.rect("rule", ui.Box { h: .Fixed(1.0), style: rule }) }
-        v.row("runs", ui.Box { w: .Hug, h: .Hug, align: .Baseline }) { mut v =>
-            for i in 0..line.runs.len() { draw_run(mut v, i, line.runs[i]) }
-        }
-    }
-}
-
-priv fn draw_run(mut v: ui.View<Msg>, at: u64, run: Run) {
-    let look = run.look
-    let hex: u32 = if look.mention || look.link { LINK } else if look.italic { SOFT } else { INK }
-    // Text on a color its writer chose is dark, as the light text of this window would not show.
-    let chosen = look.color ?? (if look.background.is_some() { BG } else { hex })
-    let color = readable(chosen, look.background.is_some())
-    let background: Option<ui.Color> = if look.background is .Some(c) { .Some(rgb(c)) } else if look.code { .Some(rgb(CODE_BG)) } else { .None }
-    let style = v.style(ui.Style { color: .Some(rgb(color)), font: font_of(look) })
-    let behind = v.style(ui.Style { bg: background, radius: 3.0 })
-    v.stack_at("run", at, ui.Box { w: .Fixed(run.width), h: .Hug, style: behind }) { mut v =>
-        v.text_box("text", run.text, .Fixed(run.width + 1.0), .Hug, style)
-        if look.strike { stroke(mut v, "strike", color, look.size, .Center) }
-        if look.underline || look.link { stroke(mut v, "underline", color, look.size, .End) }
-    }
-}
-
-priv fn stroke(mut v: ui.View<Msg>, key: str, color: u32, size: f32, place: ui.Justify) {
-    let pen = v.style(ui.Style { bg: .Some(rgb(color)) })
-    v.col(key, ui.Box { w: .Fill, h: .Fixed(size * 1.25), justify: place }) { mut v =>
-        v.rect("line", ui.Box { h: .Fixed(1.0), style: pen })
-    }
-}
-
-/// A color someone chose on a white page, made light enough for this dark window.
-fn readable(hex: u32, on_color: bool) -> u32 {
-    if on_color { return hex }
-    let r = (hex >> 16) & 0xff
-    let g = (hex >> 8) & 0xff
-    let b = hex & 0xff
-    if r * 299 + g * 587 + b * 114 >= 110_000 { return hex }
-    (lift(r) << 16) | (lift(g) << 8) | lift(b)
-}
-
-priv fn lift(c: u32) -> u32 { c + (255 - c) * 55 / 100 }

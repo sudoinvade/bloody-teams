@@ -9,6 +9,10 @@ pub struct Chat {
     /// `oneOnOne`, `group` or `meeting`.
     pub kind: str
     pub title: str
+    /// The folder of the chat list the user put it in. Empty for none.
+    pub folder: str = ""
+    /// The other people in it, as `id=name;id=name`.
+    pub members: str = ""
     /// Unix milliseconds, as everywhere in this file.
     pub last_message_at: i64 = 0
     pub unread: bool = false
@@ -46,6 +50,8 @@ CREATE TABLE chats (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
     title TEXT NOT NULL,
+    folder TEXT NOT NULL DEFAULT '',
+    members TEXT NOT NULL DEFAULT '',
     last_message_at INTEGER NOT NULL,
     unread INTEGER NOT NULL DEFAULT 0,
     muted INTEGER NOT NULL DEFAULT 0,
@@ -85,11 +91,11 @@ pub fn migrate() needs { sql.Db } fails { sql.Error } {
 
 pub fn upsert_chat(c: Chat) needs { sql.Db } fails { sql.Error } {
     let _ = sql"""
-        INSERT INTO chats (id, kind, title, last_message_at, unread, muted, last_message_preview,
+        INSERT INTO chats (id, kind, title, folder, members, last_message_at, unread, muted, last_message_preview,
             last_message_sender_id, last_message_sender_name, last_message_deleted)
-        VALUES (${c.id}, ${c.kind}, ${c.title}, ${c.last_message_at}, ${c.unread}, ${c.muted}, ${c.last_message_preview},
+        VALUES (${c.id}, ${c.kind}, ${c.title}, ${c.folder}, ${c.members}, ${c.last_message_at}, ${c.unread}, ${c.muted}, ${c.last_message_preview},
             ${c.last_message_sender_id}, ${c.last_message_sender_name}, ${c.last_message_deleted})
-        ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, title = excluded.title,
+        ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, title = excluded.title, folder = excluded.folder, members = excluded.members,
             last_message_at = excluded.last_message_at, unread = excluded.unread, muted = excluded.muted,
             last_message_preview = excluded.last_message_preview,
             last_message_sender_id = excluded.last_message_sender_id,

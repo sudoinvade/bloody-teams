@@ -1,0 +1,190 @@
+/// Colors, sizes and small pieces that every part of the window uses.
+namespace teams.app
+
+const INK: u32 = 0xf2eeee
+const SOFT: u32 = 0xb0a5a6
+const FAINT: u32 = 0x8d8183
+const BG: u32 = 0x0e0b0c
+const PANEL: u32 = 0x191415
+const RAISED: u32 = 0x282122
+const HOVER: u32 = 0x231c1d
+const EDGE_LINE: u32 = 0x33292a
+const MINE: u32 = 0x54171f
+const BLOOD: u32 = 0xe5303f
+const LINK: u32 = 0xff8b8b
+const CODE_BG: u32 = 0x0c090a
+const TARGET: u32 = 0xe0a030
+const BADGE_BG: u32 = 0x3d1217
+const AVATAR_COLORS: [u32; 6] = [0x8c2f39, 0x2f5d8c, 0x3d7a52, 0x7a5a2b, 0x6a3f8a, 0x2b7a7a]
+const SMALL_AVATAR: f32 = 0.68
+
+fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+
+fn ink<Msg>(mut v: ui.View<Msg>, hex: u32, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(rgb(hex)), font: ui.Font.sized(size, face) })
+}
+
+/// One line of text that ends in "…" where its room does. Letters are measured one by one,
+/// as the toolkit remembers a limited number of measured texts.
+fn one_line<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32) -> str {
+    let out = ""
+    let used = v.measure_text("…", font)
+    let flat = text.replace("\n", " ")
+    for c in flat.chars() {
+        let letter = ""
+        std.text.push_char(mut letter, c)
+        used += v.measure_text(letter, font)
+        if used > room { return "${out.trim_end()}…" }
+        out = "$out$letter"
+    }
+    flat
+}
+
+/// Empty room of a given size.
+fn blank(mut v: ui.View<Msg>, key: str, width: f32, height: f32) {
+    v.rect(key, ui.Box { w: .Fixed(width), h: .Fixed(height), style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }) })
+}
+
+fn picture_pixels() -> Vec<u8> fails { std.Malformed, std.compress.deflate.Error } {
+    let text = ""
+    for part in PICTURE_TEXT { text.push(part) }
+    std.compress.deflate.inflate_raw(std.enc.base64_decode_vec_with(text, .Standard, .Strict)?, PICTURE_BYTES)?
+}
+
+fn picture_index(name: str) -> Option<u64> {
+    for i in 0..PICTURES.len { if PICTURES[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// A picture from `PICTURES`. Without a window, as in tests, only its room is there.
+fn picture(s: State, mut v: ui.View<Msg>, key: str, name: str, side: f32) {
+    if picture_index(name) is .Some(i) && i < s.pictures.len() {
+        v.image(key, ui.Size { w: side, h: side }, s.pictures[i])
+    } else {
+        blank(mut v, key, side, side)
+    }
+}
+
+/// A symbol that can be clicked. `name` is what a screen reader says.
+fn symbol_button(s: State, mut v: ui.View<Msg>, name: str, symbol: str, move msg: Msg) {
+    let style = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(RAISED)) })
+    v.row(name, ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center, style }) { mut v => picture(s, mut v, "symbol", symbol, 20.0) }
+    v.on_click(move msg)
+    v.describe(0, name)
+}
+
+fn avatar(mut v: ui.View<Msg>, key: str, name: str, size: f32) {
+    let sum: u64 = 0
+    for i in 0..name.len() { sum += name.byte(i).to_u64() }
+    ui.kit.avatar_initials(mut v, key, initials(name), size, rgb(AVATAR_COLORS[sum % AVATAR_COLORS.len]), rgb(0xffffff), .Circle)
+}
+
+/// One person, with a mark for whether they are there.
+fn person(s: State, mut v: ui.View<Msg>, key: str, name: str, presence: str, size: f32, behind: u32) {
+    v.stack(key, ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
+        avatar(mut v, "avatar", name, size)
+        if !presence.is_empty() { mark(s, mut v, presence, size, behind) }
+    }
+}
+
+priv fn mark(s: State, mut v: ui.View<Msg>, presence: str, size: f32, behind: u32) {
+    let side = std.f32.round(size * 0.42)
+    let ring = v.style(ui.Style { bg: .Some(rgb(behind)), corners: .Circle })
+    let inset = ui.Insets { left: size - side + 2.0, top: size - side + 2.0, right: 0.0, bottom: 0.0 }
+    v.col("place", ui.Box { w: .Fixed(size + 2.0), h: .Fixed(size + 2.0), pad: inset }) { mut v =>
+        v.row("mark", ui.Box { w: .Fixed(side), h: .Fixed(side), align: .Center, justify: .Center, style: ring }) { mut v =>
+            picture(s, mut v, "presence", presence, side)
+        }
+    }
+}
+
+/// The picture of a chat: the other person, or two people of a group.
+fn chat_avatar(s: State, mut v: ui.View<Msg>, chat: teams.store.Chat, size: f32, behind: u32) {
+    let people = members_of(chat)
+    if chat.muted {
+        let style = v.style(ui.Style { bg: .Some(rgb(RAISED)), corners: .Circle })
+        v.row("chat-avatar", ui.Box { w: .Fixed(size), h: .Fixed(size), align: .Center, justify: .Center, style }) { mut v => picture(s, mut v, "muted", "muted", size * 0.5) }
+        return
+    }
+    if chat.kind == "oneOnOne" || people.len() < 2 {
+        let presence = if people.len() == 1 { presence_of(people[0].id) } else { "" }
+        person(s, mut v, "chat-avatar", chat.title, presence, size, behind)
+        return
+    }
+    let small = std.f32.round(size * SMALL_AVATAR)
+    let ring = v.style(ui.Style { bg: .Some(rgb(behind)), corners: .Circle })
+    let shift = size - small
+    v.stack("chat-avatar", ui.Box { w: .Fixed(size), h: .Fixed(size) }) { mut v =>
+        avatar(mut v, "first", people[0].name, small)
+        v.col("second-place", ui.Box { w: .Fixed(size), h: .Fixed(size), pad: ui.Insets { left: shift - 2.0, top: shift - 2.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.row("ring", ui.Box { w: .Fixed(small + 2.0), h: .Fixed(small + 2.0), align: .Center, justify: .Center, style: ring }) { mut v =>
+                avatar(mut v, "second", people[1].name, small - 2.0)
+            }
+        }
+    }
+}
+
+/// A round number, for how many chats have something new.
+fn count_badge(mut v: ui.View<Msg>, key: str, count: u64) {
+    let style = v.style(ui.Style { bg: .Some(rgb(BLOOD)), corners: .Capsule })
+    let number = v.style(ui.Style { color: .Some(rgb(0xffffff)), font: ui.Font.aligned(10.5, ui.FACE_SEMIBOLD, .Center) })
+    v.row(key, ui.Box { w: .Fixed(if count > 9 { 24.0 } else { 17.0 }), h: .Fixed(17.0), align: .Center, style }) { mut v => v.text_box("number", "$count", .Fill, .Hug, number) }
+}
+
+fn draw_line(s: State, mut v: ui.View<Msg>, at: u64, line: Line, width: f32) {
+    let code = v.style(ui.Style { bg: .Some(rgb(CODE_BG)) })
+    let bar = v.style(ui.Style { bg: .Some(rgb(BLOOD)), radius: 1.5 })
+    let rule = v.style(ui.Style { bg: .Some(rgb(FAINT)) })
+    let box = ui.Box { w: .Fixed(width), h: .Fixed(line.height), align: .Center, style: if line.kind is .Code { code } else { ui.StyleId.none() } }
+    v.row_ix(at, box) { mut v =>
+        if line.quoted {
+            v.rect("bar", ui.Box { w: .Fixed(3.0), h: .Fill, style: bar })
+        }
+        let shift = line.indent - (if line.quoted { 3.0 } else { 0.0 })
+        if shift > 0.0 { blank(mut v, "indent", shift, 1.0) }
+        if line.kind is .Rule { v.rect("rule", ui.Box { h: .Fixed(1.0), style: rule }) }
+        v.row("runs", ui.Box { w: .Hug, h: .Hug, align: .Baseline }) { mut v =>
+            for i in 0..line.runs.len() { draw_run(s, mut v, i, line.runs[i]) }
+        }
+    }
+}
+
+fn draw_run(s: State, mut v: ui.View<Msg>, at: u64, run: Run) {
+    let look = run.look
+    if look.picture {
+        // Lower than the picture is tall, so that it does not float above the words.
+        v.row_ix(at, ui.Box { w: .Fixed(run.width), h: .Fixed(run.width - 6.0), align: .Center, justify: .Center }) { mut v => picture(s, mut v, "emoji", run.text, run.width - 2.0) }
+        return
+    }
+    let hex: u32 = if look.mention || look.link { LINK } else if look.italic { SOFT } else { INK }
+    // Text on a color its writer chose is dark, as the light text of this window would not show.
+    let chosen = look.color ?? (if look.background.is_some() { BG } else { hex })
+    let color = readable(chosen, look.background.is_some())
+    let background: Option<ui.Color> = if look.background is .Some(c) { .Some(rgb(c)) } else if look.code { .Some(rgb(CODE_BG)) } else { .None }
+    let style = v.style(ui.Style { color: .Some(rgb(color)), font: font_of(look) })
+    let behind = v.style(ui.Style { bg: background, radius: 3.0 })
+    v.stack_at("run", at, ui.Box { w: .Fixed(run.width), h: .Hug, style: behind }) { mut v =>
+        v.text_box("text", run.text, .Fixed(run.width + 1.0), .Hug, style)
+        if look.strike { stroke(mut v, "strike", color, look.size, .Center) }
+        if look.underline || look.link { stroke(mut v, "underline", color, look.size, .End) }
+    }
+}
+
+priv fn stroke(mut v: ui.View<Msg>, key: str, color: u32, size: f32, place: ui.Justify) {
+    let pen = v.style(ui.Style { bg: .Some(rgb(color)) })
+    v.col(key, ui.Box { w: .Fill, h: .Fixed(size * 1.25), justify: place }) { mut v =>
+        v.rect("line", ui.Box { h: .Fixed(1.0), style: pen })
+    }
+}
+
+/// A color someone chose on a white page, made light enough for this dark window.
+fn readable(hex: u32, on_color: bool) -> u32 {
+    if on_color { return hex }
+    let r = (hex >> 16) & 0xff
+    let g = (hex >> 8) & 0xff
+    let b = hex & 0xff
+    if r * 299 + g * 587 + b * 114 >= 110_000 { return hex }
+    (lift(r) << 16) | (lift(g) << 8) | lift(b)
+}
+
+priv fn lift(c: u32) -> u32 { c + (255 - c) * 55 / 100 }

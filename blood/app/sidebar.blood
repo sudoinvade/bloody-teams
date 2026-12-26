@@ -1,0 +1,153 @@
+/// The list of chats, or of the messages a search found.
+namespace teams.app
+
+const SIDEBAR: f32 = 320.0
+const LIST_PAD: f32 = 8.0
+const ROW_PAD: f32 = 8.0
+const CHAT_AVATAR: f32 = 38.0
+
+fn draw_sidebar(s: State, mut v: ui.View<Msg>) {
+    let panel = v.style(ui.Style { bg: .Some(rgb(PANEL)), radius: 10.0, clip_children: true })
+    let title = ink(mut v, INK, 17.0, ui.FACE_BOLD)
+    let searching = !s.query.trim().is_empty()
+    v.col("sidebar", ui.Box { w: .Fixed(SIDEBAR), h: .Fill, style: panel }) { mut v =>
+        v.row("head", ui.Box { h: .Fixed(52.0), align: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            v.text("title", if searching { "Search results" } else { "Chat" }, title)
+            v.space()
+            symbol_button(s, mut v, "New chat", "edit", .NotYet("New chats"))
+        }
+        if !searching {
+            v.row("filters", ui.Box { h: .Fixed(38.0), gap: 8.0, pad: ui.Insets.xy(14.0, 0.0) }) { mut v =>
+                filter_pill(s, mut v, "Unread", .Unread)
+                filter_pill(s, mut v, "Chats", .Chats)
+                filter_pill(s, mut v, "Meeting chats", .Meetings)
+            }
+        }
+        v.scroll("list", ui.Box { h: .Fill, pad: ui.Insets.xy(LIST_PAD, 0.0) }) { mut v =>
+            if searching { draw_hits(s, mut v) } else if s.filter is .All { draw_folders(s, mut v) } else { draw_filtered(s, mut v) }
+        }
+    }
+}
+
+priv fn filter_pill(s: State, mut v: ui.View<Msg>, label: str, filter: Filter) {
+    let on = s.filter == filter
+    let style = v.style(ui.Style { corners: .Capsule, bg: .Some(rgb(if on { BLOOD } else { RAISED })), hover_bg: .Some(rgb(if on { BLOOD } else { EDGE_LINE })) })
+    let text = ink(mut v, INK, 12.0, ui.FACE_REGULAR)
+    v.row(label, ui.Box { w: .Hug, h: .Fixed(26.0), align: .Center, style, pad: ui.Insets.xy(12.0, 0.0) }) { mut v => v.text("label", label, text) }
+    v.on_click(.Show(if on { .All } else { filter }))
+}
+
+priv fn draw_folders(s: State, mut v: ui.View<Msg>) {
+    let head = ink(mut v, INK, 12.5, ui.FACE_SEMIBOLD)
+    let empty = ink(mut v, FAINT, 12.0, ui.FACE_REGULAR)
+    for name in FOLDERS {
+        let open = !is_collapsed(s, name)
+        let inside: Vec<u64> = []
+        for ix in 0..s.chats.len() { if folder_of(s.chats[ix]) == name { inside.push(ix) } }
+        v.row("folder ${name}", ui.Box { h: .Fixed(32.0), align: .Center, gap: 6.0, pad: ui.Insets.xy(ROW_PAD - 2.0, 0.0) }) { mut v =>
+            picture(s, mut v, "arrow", if open { "down" } else { "right" }, 16.0)
+            v.text("name", name, head)
+            v.space()
+            if !open {
+                let unread = unread_in(s, inside)
+                if unread > 0 { count_badge(mut v, "unread", unread) }
+            }
+        }
+        v.on_click(.Fold(name.clone()))
+        if !open { continue }
+        for ix in inside { draw_chat(s, mut v, ix) }
+        if inside.is_empty() {
+            v.row("empty ${name}", ui.Box { h: .Fixed(26.0), align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v => v.text("text", "No chats in here.", empty) }
+        }
+    }
+}
+
+priv fn draw_filtered(s: State, mut v: ui.View<Msg>) {
+    let shown: u64 = 0
+    for ix in 0..s.chats.len() {
+        if !passes(s.chats[ix], s.filter) { continue }
+        draw_chat(s, mut v, ix)
+        shown += 1
+    }
+    if shown == 0 {
+        let soft = ink(mut v, FAINT, 12.0, ui.FACE_REGULAR)
+        v.row("none", ui.Box { h: .Fixed(32.0), align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v => v.text("text", "Nothing here.", soft) }
+    }
+}
+
+fn preview_of(s: State, chat: teams.store.Chat) -> str {
+    if chat.last_message_deleted { return "This message was deleted" }
+    if chat.last_message_sender_id == s.me { return "You: ${chat.last_message_preview}" }
+    if chat.kind == "oneOnOne" || chat.last_message_sender_name.is_empty() { return chat.last_message_preview.clone() }
+    let first = chat.last_message_sender_name.split(" ")[0].clone()
+    "$first: ${chat.last_message_preview}"
+}
+
+
+/// One line of text with its emoji, cut at the end of a word.
+priv fn preview_line(s: State, mut v: ui.View<Msg>, text: str, hex: u32, room: f32) {
+    let look = Look { size: 12.0, color: .Some(hex) }
+    let lines = lay_out_as(mut v, [.Text(text.replace("\n", " "))], room - 12.0, look)
+    v.row("preview", ui.Box { w: .Fixed(room), h: .Fixed(17.0), align: .Center }) { mut v =>
+        if lines.is_empty() { return }
+        for i in 0..lines[0].runs.len() { draw_run(s, mut v, i, lines[0].runs[i]) }
+        if lines.len() > 1 { v.text("more", "…", ink(mut v, hex, 12.0, ui.FACE_REGULAR)) }
+    }
+}
+
+priv fn draw_chat(s: State, mut v: ui.View<Msg>, ix: u64) {
+    let chat = s.chats[ix]
+    let open = chat.id == s.open
+    let loud = is_loud(chat)
+    let behind = if open { RAISED } else { PANEL }
+    let row = v.style(ui.Style { radius: 8.0, bg: .Some(rgb(behind)), hover_bg: .Some(rgb(if open { RAISED } else { HOVER })) })
+    let face = if loud { ui.FACE_BOLD } else { ui.FACE_REGULAR }
+    let name = ink(mut v, INK, 13.5, face)
+    let time = ink(mut v, if loud { LINK } else { FAINT }, 11.5, ui.FACE_REGULAR)
+    let when = short_label(s.chat_times[ix], s.today)
+    let room = SIDEBAR - 2.0 * (LIST_PAD + ROW_PAD) - CHAT_AVATAR - 12.0
+    let title = one_line(mut v, chat.title, ui.Font.sized(13.5, face), room - text_width(mut v, when, ui.Font.sized(11.5, ui.FACE_REGULAR)) - 8.0)
+    v.row(chat.id, ui.Box { h: .Fixed(54.0), align: .Center, gap: 12.0, style: row, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v =>
+        chat_avatar(s, mut v, chat, CHAT_AVATAR, behind)
+        v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+            v.row("top", ui.Box { align: .Center }) { mut v =>
+                v.text("title", title, name)
+                v.space()
+                v.text("when", when, time)
+            }
+            v.row("bottom", ui.Box { align: .Center }) { mut v =>
+                preview_line(s, mut v, preview_of(s, chat), if loud { INK } else { SOFT }, room - 16.0)
+                v.space()
+                if loud {
+                    let dot = v.style(ui.Style { bg: .Some(rgb(BLOOD)), corners: .Circle })
+                    v.rect("unread", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: dot })
+                }
+            }
+        }
+    }
+    v.on_click(.Open(chat.id.clone()))
+}
+
+priv fn draw_hits(s: State, mut v: ui.View<Msg>) {
+    let row = v.style(ui.Style { radius: 8.0, hover_bg: .Some(rgb(HOVER)) })
+    let name = ink(mut v, INK, 13.0, ui.FACE_SEMIBOLD)
+    let soft = ink(mut v, SOFT, 12.0, ui.FACE_REGULAR)
+    if s.hits.is_empty() {
+        v.row("none", ui.Box { h: .Fixed(32.0), align: .Center, pad: ui.Insets.xy(ROW_PAD, 0.0) }) { mut v => v.text("text", "No messages found.", soft) }
+    }
+    for ix in 0..s.hits.len() {
+        let hit = s.hits[ix]
+        let when = short_label(s.hit_times[ix], s.today)
+        let body = one_line(mut v, hit.body, ui.Font.sized(12.0, ui.FACE_REGULAR), SIDEBAR - 2.0 * 16.0)
+        v.col("${hit.conversation_id}/${hit.message_id}", ui.Box { h: .Fixed(48.0), justify: .Center, gap: 2.0, style: row, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.row("top", ui.Box { align: .Center }) { mut v =>
+                v.text("sender", hit.sender_name, name)
+                v.space()
+                v.text("when", when, soft)
+            }
+            v.text("body", body, soft)
+        }
+        v.on_click(.OpenHit { chat: hit.conversation_id.clone(), message: hit.message_id.clone() })
+    }
+}
+

@@ -66,7 +66,7 @@ test "clicking a chat, typing and Enter work in the window" {
         let w = scene()
         let sh = ui.FakeShell {}
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-        let chat = ui.key("root").child("sidebar").child("list").child("demo-chat-jonas")
+        let chat = ui.key("root").child("areas").child("sidebar").child("list").child("demo-chat-jonas")
         w.input_with(mut s, .Activate { id: chat }, draw, { mut s, move msg, move cmds => update(mut s, msg); move cmds })
         assert s.open == "demo-chat-jonas"
     }
@@ -185,4 +185,56 @@ test "code keeps its spaces and stays inside its width" {
 test "a rule alone has a width" {
     let v = ui.View.new<Msg>(64, 1180.0, 760.0)
     assert lines_width(lay_out(mut v, [.Rule], 300.0)) == RULE_WIDTH
+}
+
+test "every picture has its pixels" {
+    let bytes: u64 = 0
+    for p in PICTURES { bytes += p.side * p.side * 4 }
+    assert bytes == PICTURE_BYTES
+    assert picture_pixels()?.len() == bytes
+}
+
+test "emoji become pictures between the words" {
+    let v = ui.View.new<Msg>(64, 1180.0, 760.0)
+    let lines = lay_out(mut v, [.Text("Ship it 🎉 now ❤\u{fe0f}")], 400.0)
+    let texts: Vec<str> = [run.text.clone() for run in lines[0].runs]
+    assert texts == ["Ship it ", "🎉", " now ", "❤"]
+}
+
+test "folders, filters and areas" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let s = start()?
+        assert is_collapsed(s, "Customers")
+        update(mut s, .Fold("Customers"))
+        assert !is_collapsed(s, "Customers")
+        update(mut s, .Fold("Favorites"))
+        assert is_collapsed(s, "Favorites")
+        let meetings: u64 = 0
+        for chat in s.chats { if passes(chat, .Meetings) { meetings += 1 } }
+        assert meetings == 2
+        update(mut s, .NotYet("Calls"))
+        assert s.problem == "Calls: not built yet."
+        update(mut s, .Go(.Calendar))
+        assert s.problem == "" && s.area == .Calendar
+        update(mut s, .Query("freeze"))
+        assert s.area == .Chat
+    }
+}
+
+test "every area and tab can be drawn" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let s = start()?
+        let w = scene()
+        let sh = ui.FakeShell {}
+        let areas: Vec<Area> = [.Activity, .Teams, .Calendar, .Calls, .Chat]
+        for area in areas {
+            update(mut s, .Go(area))
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        }
+        update(mut s, .Tab(true))
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        update(mut s, .Show(.Unread))
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert w.node_count() > 50
+    }
 }

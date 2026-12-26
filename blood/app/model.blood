@@ -5,8 +5,27 @@ const PAGE: i64 = 50
 const MAX_HITS: i64 = 30
 const DAY_MS: i64 = 86_400_000
 
+/// The areas on the left edge of the window.
+@derive(Copy, Eq, Show)
+enum Area { Activity, Chat, Teams, Calendar, Calls }
+
+@derive(Copy, Eq, Show)
+enum Filter { All, Unread, Chats, Meetings }
+
+/// The folders of the chat list, in this order. `Other chats` holds what is in none.
+const FOLDERS: [str; 5] = ["Favorites", "Customers", "Project Atlas", "To do", OTHER_CHATS]
+const OTHER_CHATS: str = "Other chats"
+
 @derive(Eq, Show)
 enum Msg {
+    Go(Area)
+    Show(Filter)
+    /// Opens or closes a folder.
+    Fold(str)
+    /// The Shared tab of a chat instead of its messages.
+    Tab(bool)
+    /// A button whose part of Teams is missing: says so.
+    NotYet(str)
     Open(str)
     OpenHit { chat: str, message: str }
     Draft(str)
@@ -20,6 +39,12 @@ enum Msg {
 struct Draft { chat: str, text: str }
 
 struct State {
+    /// What the window drew from `PICTURES`, in that order. Empty without a window.
+    pictures: Vec<ui.ImageId> = []
+    area: Area = .Chat
+    filter: Filter = .All
+    collapsed: Vec<str> = ["Customers"]
+    shared: bool = false
     me: str = ME
     me_name: str = ME_NAME
     chats: Vec<teams.store.Chat> = []
@@ -69,11 +94,22 @@ fn start() -> State needs { sql.Db, std.sys.Clock } fails { sql.Error } {
 
 fn update(mut s: State, msg: Msg) needs { sql.Db, std.sys.Clock } {
     read_clock(mut s)
-    s.problem = try { apply(mut s, msg)?; "" } catch { e => "The local database did not answer: $e" }
+    s.problem = ""
+    try { apply(mut s, msg)? } catch { e => s.problem = "The local database did not answer: $e" }
 }
 
 priv fn apply(mut s: State, msg: Msg) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     match msg {
+        .Go(area) => s.area = area
+        .Show(filter) => s.filter = filter
+        .Fold(name) => {
+            let was = is_collapsed(s, name)
+            let kept: Vec<str> = [other.clone() for other in s.collapsed if other != name]
+            if !was { kept.push(name.clone()) }
+            s.collapsed = move kept
+        }
+        .Tab(shared) => s.shared = shared
+        .NotYet(what) => s.problem = "$what: not built yet."
         .Open(id) => open_chat(mut s, id)?
         .OpenHit { chat, message } => {
             open_chat(mut s, chat)?
@@ -88,6 +124,7 @@ priv fn apply(mut s: State, msg: Msg) needs { sql.Db, std.sys.Clock } fails { sq
         .Draft(text) => s.draft = text.clone()
         .Query(text) => {
             s.query = text.clone()
+            s.area = .Chat
             find(mut s)?
         }
         .ClearQuery => {
@@ -132,6 +169,7 @@ priv fn open_chat(mut s: State, id: str) needs { sql.Db, std.sys.Clock } fails {
     s.back = 0.0
     s.target = .None
     s.past = false
+    s.shared = false
 }
 
 /// Puts the draft of the open chat away and takes out the one of `next`.
@@ -159,6 +197,45 @@ priv fn send(mut s: State) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     s.draft = ""
     open_chat(mut s, s.open.clone())?
     find(mut s)?
+}
+
+fn is_collapsed(s: State, folder: str) -> bool {
+    for name in s.collapsed { if name == folder { return true } }
+    false
+}
+
+fn folder_of(chat: teams.store.Chat) -> str {
+    for name in FOLDERS { if name == chat.folder { return name.clone() } }
+    OTHER_CHATS
+}
+
+/// A muted chat stays quiet: its unread messages do not stand out.
+fn is_loud(chat: teams.store.Chat) -> bool { chat.unread && !chat.muted }
+
+fn unread_in(s: State, chats: Vec<u64>) -> u64 {
+    let count: u64 = 0
+    for ix in chats { if is_loud(s.chats[ix]) { count += 1 } }
+    count
+}
+
+fn passes(chat: teams.store.Chat, filter: Filter) -> bool {
+    match filter {
+        .All => true
+        .Unread => chat.unread
+        .Chats => chat.kind != "meeting"
+        .Meetings => chat.kind == "meeting"
+    }
+}
+
+struct Member { id: str, name: str }
+
+fn members_of(chat: teams.store.Chat) -> Vec<Member> {
+    let out: Vec<Member> = []
+    for one in chat.members.split(";") {
+        let parts = one.split("=")
+        if parts.len() == 2 { out.push(Member { id: parts[0].clone(), name: parts[1].clone() }) }
+    }
+    out
 }
 
 fn chat_of(s: State) -> Option<teams.store.Chat> {

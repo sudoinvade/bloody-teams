@@ -127,6 +127,7 @@ priv fn write_message(mut tx: sql.Tx, m: Message) needs { sql.Db } fails { sql.E
     let _ = tx.exec(sql"DELETE FROM message_search WHERE rowid = $key")?
     if m.deleted { return }
     let body = teams.core.plain_text(m.body_html)
+    if body.is_empty() { return }
     let _ = tx.exec(sql"INSERT INTO message_search (rowid, body, sender) VALUES ($key, $body, ${m.sender_name})")?
 }
 
@@ -137,6 +138,27 @@ pub fn messages(chat_id: str, limit: i64) -> Vec<Message> needs { sql.Db } fails
         ORDER BY created_at DESC, message_id DESC LIMIT $limit
         """.query_as<Message>()?
     rows.reverse()
+    rows
+}
+
+/// The messages around one of them, up to `each` on both sides, the oldest first. Empty when
+/// the message is not there.
+pub fn messages_around(chat_id: str, message_id: str, each: i64) -> Vec<Message> needs { sql.Db } fails { sql.Error } {
+    let hit = sql"SELECT * FROM messages WHERE conversation_id = $chat_id AND message_id = $message_id".query_as<Message>()?
+    if hit.is_empty() { return [] }
+    let at = hit[0].created_at
+    let rows = sql"""
+        SELECT * FROM messages WHERE conversation_id = $chat_id
+            AND (created_at < $at OR (created_at = $at AND message_id <= $message_id))
+        ORDER BY created_at DESC, message_id DESC LIMIT ${each + 1}
+        """.query_as<Message>()?
+    rows.reverse()
+    let newer = sql"""
+        SELECT * FROM messages WHERE conversation_id = $chat_id
+            AND (created_at > $at OR (created_at = $at AND message_id > $message_id))
+        ORDER BY created_at, message_id LIMIT $each
+        """.query_as<Message>()?
+    for m in move newer { rows.push(move m) }
     rows
 }
 
@@ -158,7 +180,7 @@ pub fn send(m: Message) needs { sql.Db } fails { sql.Error } {
 pub fn search(query: str, limit: i64) -> Vec<Hit> needs { sql.Db } fails { sql.Error } {
     let anywhere: Vec<str> = []
     let senders: Vec<str> = []
-    for word in query.trim().split(" ") {
+    for word in teams.core.words_in(query) {
         let from = word.starts_with("from:")
         let text: str = if from { word["from:".len()..word.len()].clone() } else { word.clone() }
         if !has_word(text) { continue }

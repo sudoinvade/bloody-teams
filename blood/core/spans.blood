@@ -1,5 +1,6 @@
 /// Message HTML to formatted spans, as `crates/core/src/spans.rs` does it.
-/// Not ported yet: merged table cells, custom emoji pictures, video thumbnails.
+/// Not ported yet: merged table cells, custom emoji pictures, video thumbnails, the time in
+/// a reply quote, and formatting that goes on past the end of a wrongly nested element.
 namespace teams.core
 
 @derive(Copy, Eq, Show)
@@ -509,13 +510,23 @@ priv fn collapse_whitespace(mut spans: Vec<Span>, block: bool) {
 
 priv fn trim_start(s: str) -> str {
     let at: u64 = 0
-    while at < s.len() && is_space(s.byte(at)) { at += 1 }
+    loop {
+        if at < s.len() && is_space(s.byte(at)) { at += 1 }
+        else if s[at..s.len()].starts_with("\u{a0}") { at += "\u{a0}".len() }
+        else if s[at..s.len()].starts_with("\u{202f}") { at += "\u{202f}".len() }
+        else { break }
+    }
     s[at..s.len()].clone()
 }
 
 priv fn trim_end(s: str) -> str {
     let end = s.len()
-    while end > 0 && is_space(s.byte(end - 1)) { end -= 1 }
+    loop {
+        if end > 0 && is_space(s.byte(end - 1)) { end -= 1 }
+        else if s[0..end].ends_with("\u{a0}") { end -= "\u{a0}".len() }
+        else if s[0..end].ends_with("\u{202f}") { end -= "\u{202f}".len() }
+        else { break }
+    }
     s[0..end].clone()
 }
 

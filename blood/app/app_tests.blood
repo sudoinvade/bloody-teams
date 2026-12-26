@@ -78,10 +78,10 @@ test "text wraps inside its width and keeps every word" {
         let text = "one two three four five six seven eight nine ten"
         let lines = lay_out(mut v, [.Text(text.clone())], 90.0)
         assert lines.len() > 2
-        assert lines_width(lines) <= 100.0
+        assert lines_width(lines) <= 90.0
         let joined = ""
         for line in lines { for run in line.runs { joined.push(run.text) } }
-        assert joined == text
+        assert joined.replace(" ", "") == text.replace(" ", "")
     }
 }
 
@@ -95,8 +95,94 @@ test "initials and dates" {
     assert initials("Customer North - Operations") == "CN"
     assert initials("") == ""
     let noon: i64 = 1_790_000_000_000
-    assert day_label(noon, noon, 0) == "Today"
-    assert day_label(noon - DAY_MS, noon, 0) == "Yesterday"
-    assert same_day(0, DAY_MS - 1, 0)
-    assert !same_day(0, DAY_MS - 1, 3600)
+    assert day_label(noon, noon) == "Today"
+    assert day_label(noon - DAY_MS, noon) == "Yesterday"
+    assert same_day(0, DAY_MS - 1)
+    assert !same_day(0, DAY_MS)
+}
+
+fn add(id: str, chat: str, at: i64, html: str) needs { sql.Db } fails { sql.Error } {
+    teams.store.upsert_message(teams.store.Message {
+        conversation_id: chat.clone(), message_id: id.clone(), sender_id: "demo-jonas", sender_name: "Jonas Ortega", created_at: at, body_html: html.clone()
+    })?
+}
+
+test "long conversations and long lists are drawn" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let s = start()?
+        let list = ""
+        for i in 0..200u64 { list.push("<li>item $i</li>") }
+        for i in 0..60u64 { add("x$i", "demo-chat-jonas", s.now + 1000 + i.to_i64(), if i % 20 == 5 { "<ul>$list</ul>" } else { "<p>hi</p>" })? }
+        update(mut s, .Open("demo-chat-jonas"))
+        assert s.messages.len() == 50
+        let w = scene()
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        update(mut s, .ScrollTo(5000.0))
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert w.node_count() > 100
+    }
+}
+
+test "a search hit older than the page is loaded, and the way back leads to the newest" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let s = start()?
+        add("old", "demo-chat-jonas", 1000, "<p>oldest zebra</p>")?
+        for i in 0..60u64 { add("x$i", "demo-chat-jonas", 2000 + i.to_i64(), "<p>hi</p>")? }
+        update(mut s, .Query("zebra"))
+        update(mut s, .OpenHit { chat: "demo-chat-jonas", message: "old" })
+        // The chat's own demo message is the only older one.
+        assert s.messages[1].message_id == "old"
+        assert s.target.is_some() && s.past
+        assert s.messages.len() == s.bodies.len()
+        update(mut s, .Open("demo-chat-jonas"))
+        assert !s.past
+    }
+}
+
+test "every chat keeps its draft" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let s = start()?
+        update(mut s, .Draft("half"))
+        update(mut s, .Open("demo-chat-jonas"))
+        assert s.draft == ""
+        update(mut s, .Draft("other"))
+        update(mut s, .Open(FIRST_CHAT))
+        assert s.draft == "half"
+        update(mut s, .Send)
+        update(mut s, .Open("demo-chat-jonas"))
+        assert s.draft == "other"
+    }
+}
+
+test "a new message is dated now, leads the chat list and joins the search results" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let s = start()?
+        update(mut s, .Query("zebra"))
+        assert s.hits.is_empty()
+        update(mut s, .Open("demo-chat-jonas"))
+        update(mut s, .Draft("zebra"))
+        update(mut s, .Send)
+        assert s.hits.len() == 1
+        assert s.messages[s.messages.len() - 1].created_at == s.now
+        assert s.chats[0].id == "demo-chat-jonas"
+    }
+}
+
+test "code keeps its spaces and stays inside its width" {
+    let v = ui.View.new<Msg>(64, 1180.0, 760.0)
+    let lines = lay_out(mut v, [.CodeBlock { language: .None, code: "fn a\n    b\n\tc" }], 300.0)
+    assert lines.len() == 3
+    assert lines[1].runs[0].text == "    b"
+    assert lines[2].runs[0].text == "    c"
+    let wide = lay_out(mut v, [.CodeBlock { language: .None, code: "a${" ".repeat(112)}b" }], 200.0)
+    assert lines_width(wide) <= 200.0
+    let inline = lay_out(mut v, [.Code("a${" ".repeat(112)}b")], 200.0)
+    assert lines_width(inline) <= 200.0
+    assert inline.len() == 2
+}
+
+test "a rule alone has a width" {
+    let v = ui.View.new<Msg>(64, 1180.0, 760.0)
+    assert lines_width(lay_out(mut v, [.Rule], 300.0)) == RULE_WIDTH
 }

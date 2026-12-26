@@ -188,3 +188,22 @@ test "any input parses to the end" (seed: u64, mut random: std.Tape) {
     let spans = html_to_spans(source)
     assert spans.len() <= source.len()
 }
+
+test "no-break spaces at the edges do not leave an empty line" {
+    assert html_to_spans("<p>text</p><p>&nbsp;</p>") == [.Text("text")]
+}
+
+test "an end tag inside a table cell does not close what is around the table" {
+    let spans = html_to_spans("<div><table><tr><td>x</div>y</td><td>z</td></tr></table></div>")
+    assert spans.len() == 1
+    assert spans[0] is .Table { .. }
+}
+
+test "the newline right after pre is not code" {
+    assert html_to_spans("<pre>\nfoo</pre>") == [.CodeBlock { language: .None, code: "foo" }]
+}
+
+test "unmatched end tags after deep nesting stay cheap, and the text is kept" {
+    let source = "${"<b>".repeat(20000)}x${"</i>".repeat(20000)}"
+    assert parse_html(source).raw_text(0) == "x"
+}

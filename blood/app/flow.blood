@@ -39,12 +39,16 @@ const LINE_FACTOR: f32 = 1.45
 const INDENT_STEP: f32 = 18.0
 const QUOTE_INDENT: f32 = 12.0
 const RULE_HEIGHT: f32 = 13.0
+/// The least a rule takes. It is drawn as wide as its message.
+const RULE_WIDTH: f32 = 120.0
 const TAB: str = "    "
 
 struct Flow {
     lines: Vec<Line> = []
     runs: Vec<Run> = []
     x: f32 = 0.0
+    /// Spaces filled the rest of the line: the next word starts a new one.
+    full: bool = false
     max: f32
     indent: f32 = 0.0
     quoted: bool = false
@@ -68,6 +72,7 @@ fn lines_width(lines: Vec<Line>) -> f32 {
     for line in lines {
         let width = line.indent
         for run in line.runs { width += run.width }
+        if line.kind is .Rule { width += RULE_WIDTH }
         widest = std.num.max(widest, width)
     }
     widest
@@ -82,21 +87,30 @@ fn lines_height(lines: Vec<Line>) -> f32 {
 priv fn break_line(mut f: Flow) {
     let tallest: f32 = if f.runs.is_empty() { BODY_SIZE } else { 0.0 }
     for run in f.runs { tallest = std.num.max(tallest, if run.look.code { CODE_SIZE } else { run.look.size }) }
-    f.lines.push(Line { runs: f.runs.clone(), indent: f.indent, quoted: f.quoted, height: std.f32.ceil(tallest * LINE_FACTOR) })
-    f.runs = []
+    f.lines.push(Line { runs: std.mem.take(mut f.runs), indent: f.indent, quoted: f.quoted, height: std.f32.ceil(tallest * LINE_FACTOR) })
     f.x = 0.0
+    f.full = false
 }
 
 /// Ends the current line when something is on it.
 priv fn fresh_line(mut f: Flow) { if !f.runs.is_empty() { break_line(mut f) } }
 
-/// Adds text to the current line. Only words are measured, never whole lines: the toolkit
-/// remembers a limited number of measured texts and guesses the width of the rest.
-priv fn put<Msg>(mut v: ui.View<Msg>, mut f: Flow, text: str, look: Look) {
-    let width = v.measure_text(text, font_of(look))
+/// The width of a text as the sum of its letters. The toolkit remembers a limited number of
+/// measured texts and guesses the width of the rest, so whole words would use that up.
+fn text_width<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font) -> f32 {
+    let width: f32 = 0.0
+    for c in text.chars() {
+        let letter = ""
+        std.text.push_char(mut letter, c)
+        width += v.measure_text(letter, font)
+    }
+    width
+}
+
+priv fn put(mut f: Flow, text: str, look: Look, width: f32) {
     let last = f.runs.len()
     if last > 0 && f.runs[last - 1].look == look {
-        f.runs[last - 1].text = "${f.runs[last - 1].text}$text"
+        f.runs[last - 1].text.push(text)
         f.runs[last - 1].width += width
     } else {
         f.runs.push(Run { text: text.clone(), look, width })
@@ -124,33 +138,40 @@ fn words_of(text: str) -> Vec<str> {
 
 priv fn flow_text<Msg>(mut v: ui.View<Msg>, mut f: Flow, text: str, look: Look) {
     let room = f.max - f.indent
+    let font = font_of(look)
     for word in words_of(text) {
         let solid = word.trim_end().clone()
-        let width = v.measure_text(solid, font_of(look))
-        if f.x + width > room && f.x > 0.0 { break_line(mut f) }
+        let width = text_width(mut v, solid, font)
+        let blank = v.measure_text(" ", font) * (word.len() - solid.len()).to_f32()
+        if !solid.is_empty() && f.x > 0.0 && (f.full || f.x + width > room) { break_line(mut f) }
         if solid.is_empty() && f.runs.is_empty() { continue }
-        if width <= room {
-            put(mut v, mut f, word, look)
-            continue
-        }
-        // A word wider than the line, such as an address: it breaks anywhere.
-        for c in word.chars() {
-            let piece = ""
-            std.text.push_char(mut piece, c)
-            if f.x + v.measure_text(piece, font_of(look)) > room { break_line(mut f) }
-            put(mut v, mut f, piece, look)
-        }
+        // A word wider than the line, such as an address, breaks anywhere.
+        if width > room { flow_letters(mut v, mut f, solid, look) } else if !solid.is_empty() { put(mut f, solid, look, width) }
+        if f.x + blank <= room { put(mut f, word[solid.len()..word.len()].clone(), look, blank) } else { f.full = true }
+    }
+}
+
+/// Fills lines letter by letter and keeps every space.
+priv fn flow_letters<Msg>(mut v: ui.View<Msg>, mut f: Flow, text: str, look: Look) {
+    let room = f.max - f.indent
+    for c in text.chars() {
+        let letter = ""
+        std.text.push_char(mut letter, c)
+        let width = v.measure_text(letter, font_of(look))
+        if f.x > 0.0 && f.x + width > room { break_line(mut f) }
+        put(mut f, letter, look, width)
     }
 }
 
 priv fn flow_code_block<Msg>(mut v: ui.View<Msg>, mut f: Flow, code: str) {
     fresh_line(mut f)
     let look = Look { code: true }
+    let first = f.lines.len()
     for source in code.split("\n") {
-        flow_text(mut v, mut f, source.replace("\t", TAB), look)
+        flow_letters(mut v, mut f, source.replace("\t", TAB), look)
         break_line(mut f)
-        f.lines[f.lines.len() - 1].kind = .Code
     }
+    for at in first..f.lines.len() { f.lines[at].kind = .Code }
 }
 
 priv fn flow_spans<Msg>(mut v: ui.View<Msg>, mut f: Flow, spans: Vec<teams.core.Span>, look: Look) {

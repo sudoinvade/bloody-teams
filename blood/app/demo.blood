@@ -75,8 +75,10 @@ const DEMO_MESSAGES: [DemoMessage; 22] = [
     DemoMessage { chat: "demo-chat-atlas", id: "u6", sender_id: "demo-priya", sender: "Priya Nair", days_ago: 0, minute: 792, edited: false, reactions: "", html: "<blockquote itemscope=\"\" itemtype=\"http://schema.skype.com/Reply\" itemid=\"u2-review\"><strong itemprop=\"mri\">Dana Demo</strong><p itemprop=\"preview\">Thanks. The access review is due on Friday.</p></blockquote><p>Who is taking the review?</p>" },
 ]
 
-fn fill_demo(now: i64, zone: i64) needs { sql.Db } fails { sql.Error } {
-    let midnight = day_of(now, zone) * DAY_MS - zone * 1000
+fn fill_demo(now: i64, today: i64) needs { sql.Db } fails { sql.Error } {
+    // The newest message is from 13:52. Before that the demo ends yesterday, not in the future.
+    let start_of_day = now - (today - day_of(today) * DAY_MS)
+    let midnight = if now - start_of_day < 14 * 60 * MINUTE_MS { start_of_day - DAY_MS } else { start_of_day }
     for chat in DEMO_CHATS {
         let at = midnight - chat.days_ago * DAY_MS + chat.minute * MINUTE_MS
         teams.store.upsert_chat(teams.store.Chat {

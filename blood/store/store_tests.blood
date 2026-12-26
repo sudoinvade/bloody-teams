@@ -72,3 +72,25 @@ test "search finds word beginnings, senders and accents, and forgets deleted and
         assert search("prete", 10)?.is_empty()
     }
 }
+
+test "search splits at any white space and leaves out messages without words" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        upsert_message(message("a", "m1", 1, "<p>release the plan</p>"))?
+        upsert_message(message("a", "m2", 2, "<img src=\"x\">"))?
+        assert search("release\tplan", 10)?.len() == 1
+        assert search("release\u{a0}plan", 10)?.len() == 1
+        assert search("from:mara", 10)?.len() == 1
+    }
+}
+
+test "the messages around one of them" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        for i in 1..10i64 { upsert_message(message("a", "m$i", i / 2, "<p>x</p>"))? }
+        let around = messages_around("a", "m5", 2)?
+        let ids: Vec<str> = [m.message_id.clone() for m in around]
+        assert ids == ["m3", "m4", "m5", "m6", "m7"]
+        assert messages_around("a", "gone", 2)?.is_empty()
+    }
+}

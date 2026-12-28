@@ -104,6 +104,16 @@ pub fn upsert_chat(c: Chat) needs { sql.Db } fails { sql.Error } {
         """.exec()?
 }
 
+/// Forgets every chat and message.
+pub fn clear() needs { sql.Db } fails { sql.Error } {
+    sql.tx_write({ mut tx =>
+        let _ = tx.exec(sql"DELETE FROM message_search")?
+        let _ = tx.exec(sql"DELETE FROM search_keys")?
+        let _ = tx.exec(sql"DELETE FROM messages")?
+        let _ = tx.exec(sql"DELETE FROM chats")?
+    })?
+}
+
 /// Every chat, the newest first.
 pub fn chats() -> Vec<Chat> needs { sql.Db } fails { sql.Error } {
     sql"SELECT * FROM chats ORDER BY last_message_at DESC, id".query_as<Chat>()?

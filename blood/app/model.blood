@@ -7,7 +7,7 @@ const DAY_MS: i64 = 86_400_000
 
 /// The areas on the left edge of the window.
 @derive(Copy, Eq, Show)
-enum Area { Activity, Chat, Teams, Calendar, Calls }
+enum Area { Activity, Chat, Teams, Calendar, Calls, Account }
 
 @derive(Copy, Eq, Show)
 enum Filter { All, Unread, Chats, Meetings }
@@ -34,6 +34,14 @@ enum Msg {
     Send
     /// How far the conversation is scrolled up from its newest message.
     ScrollTo(f32)
+    /// The two ids of the app registration, as the user types them.
+    Client(str)
+    Tenant(str)
+    SignIn
+    SignOut
+    Reload
+    /// Time to hear whether the worker has news.
+    Tick
 }
 
 struct Draft { chat: str, text: str }
@@ -72,6 +80,16 @@ struct State {
     message_times: Vec<i64> = []
     hit_times: Vec<i64> = []
     problem: str = ""
+    online: Online = .Demo
+    client: str = ""
+    tenant: str = ""
+    attempt: u64 = 0
+    /// Jobs that the worker does not have yet.
+    jobs: Vec<Job> = []
+    /// How many jobs have not ended.
+    waiting: u64 = 0
+    /// A `Tick` is on its way.
+    ticking: bool = false
     sent: u64 = 0
 }
 
@@ -114,7 +132,7 @@ priv fn apply(mut s: State, msg: Msg) needs { sql.Db, std.sys.Clock } fails { sq
         .NotYet(what) => s.problem = "$what: not built yet."
         .Open(id) => {
             s.kept = id.clone()
-            open_chat(mut s, id)?
+            visit(mut s, id)?
         }
         .OpenHit { chat, message } => {
             open_chat(mut s, chat)?
@@ -126,6 +144,12 @@ priv fn apply(mut s: State, msg: Msg) needs { sql.Db, std.sys.Clock } fails { sq
             show_messages(mut s, move around)
             s.target = .Some(message.clone())
         }
+        .Client(text) => s.client = text.clone()
+        .Tenant(text) => s.tenant = text.clone()
+        .SignIn => begin_sign_in(mut s)
+        .SignOut => sign_out(mut s)?
+        .Reload => reload(mut s)
+        .Tick => {}
         .Draft(text) => s.draft = text.clone()
         .Query(text) => {
             s.query = text.clone()
@@ -160,12 +184,16 @@ priv fn show_messages(mut s: State, move messages: Vec<teams.store.Message>) nee
     s.messages = move messages
 }
 
-priv fn open_chat(mut s: State, id: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
-    let messages = teams.store.messages(id, PAGE)?
-    teams.store.mark_read(id)?
+priv fn show_chats(mut s: State) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     s.chats = teams.store.chats()?
     s.chat_times = []
     for ix in 0..s.chats.len() { s.chat_times.push(local_time(s.chats[ix].last_message_at)) }
+}
+
+priv fn open_chat(mut s: State, id: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let messages = teams.store.messages(id, PAGE)?
+    teams.store.mark_read(id)?
+    show_chats(mut s)?
     show_messages(mut s, move messages)
     if s.open != id {
         keep_draft(mut s, id)
@@ -191,6 +219,12 @@ priv fn keep_draft(mut s: State, next: str) {
 
 priv fn send(mut s: State) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let .Some(html) = teams.core.text_to_html(s.draft) else { return }
+    if chat_of(s).is_none() { return }
+    if s.online is .SignedIn {
+        give(mut s, .Post { chat: s.open.clone(), html, text: s.draft.clone() })
+        s.draft = ""
+        return
+    }
     s.sent += 1
     // After the last message of the chat, also when that one is dated ahead of this clock.
     let newest = match chat_of(s) { .Some(chat) => chat.last_message_at, .None => 0 }

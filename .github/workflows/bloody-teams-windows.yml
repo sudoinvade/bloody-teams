@@ -1,0 +1,80 @@
+# Builds the Blood rebuild in blood/ for Windows and tries it out on the runner.
+# The Rust program has its own workflows, this file has nothing to do with them.
+name: Bloody Teams for Windows
+
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths: ['blood/**', '.github/workflows/bloody-teams-windows.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BLOOD_VERSION: 0.0.23
+  # The commit of that release, for its installer. setup.sh names the same one.
+  BLOOD_COMMIT: f3fc22cb0beab5bef698feaf274a7d472deb61af
+  BLOOD_SHA256: 5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc
+  # Without this the program would only run on computers like the runner.
+  BLOOD_CPU: x86-64
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: blood
+    steps:
+      - name: Keep line endings as they are
+        working-directory: .
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'blood'
+          $script = Join-Path $env:RUNNER_TEMP 'install.ps1'
+          Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/$env:BLOOD_COMMIT/tools/install/install.ps1" -OutFile $script
+          & $script -Version $env:BLOOD_VERSION -ExpectedSha256 $env:BLOOD_SHA256 -InstallRoot $dir -NoPathUpdate
+          Join-Path $dir 'bin' | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Fetch the window toolkit
+        shell: bash
+        run: sh setup.sh
+      - name: Test
+        run: |
+          foreach ($p in 'core', 'store', 'graph', 'app') {
+            blood test $p
+            if ($LASTEXITCODE -ne 0) { throw "The tests of $p failed." }
+          }
+      - name: Build
+        run: |
+          New-Item -ItemType Directory -Force out/bloody-teams | Out-Null
+          blood build --release app -o out/bloody-teams/bloody-teams.exe
+          if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
+          Get-ChildItem out/bloody-teams
+          Copy-Item ../LICENSE out/bloody-teams/LICENSE.txt
+          Copy-Item pkg/LICENSE out/bloody-teams/LICENSE-Blood.txt
+      - name: Try the window and the sign-in
+        run: ./windows/try.ps1 -Program out/bloody-teams/bloody-teams.exe -Pictures out/pictures
+      - name: Offer the program
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bloody-teams-windows
+          path: blood/out/bloody-teams
+          if-no-files-found: error
+      - name: Offer the pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pictures
+          path: blood/out/pictures

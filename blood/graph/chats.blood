@@ -1,0 +1,239 @@
+/// Chats and messages of the signed-in user, from Microsoft Graph 1.0.
+///
+/// Microsoft allows a program to ask for the same thing when the user does something, but not
+/// in a loop to look for news (https://learn.microsoft.com/graph/api/resources/teams-api-overview,
+/// "Polling requirements"). So nothing here runs on a timer.
+namespace teams.graph
+
+const GRAPH: str = "https://graph.microsoft.com/v1.0"
+/// A server that answers with other pages than its own must not get the token.
+const GRAPH_HOST: str = "https://graph.microsoft.com/"
+const MAX_PAGES: u64 = 4
+
+@derive(std.Json)
+pub struct Me {
+    pub id: str
+    @std.Json(rename: "displayName") pub name: Option<str> = .None
+}
+
+@derive(std.Json)
+struct Page<T> {
+    value: Vec<T> = []
+    @std.Json(rename: "@odata.nextLink") next: Option<str> = .None
+}
+
+@derive(std.Json)
+struct GraphError { error: GraphErrorBody = GraphErrorBody {} }
+@derive(std.Json)
+struct GraphErrorBody { code: str = "", message: str = "" }
+
+@derive(std.Json)
+struct Person { id: Option<str> = .None, @std.Json(rename: "displayName") name: Option<str> = .None }
+@derive(std.Json)
+struct Sender { user: Option<Person> = .None, application: Option<Person> = .None }
+@derive(std.Json)
+struct Body { @std.Json(rename: "contentType") kind: str = "text", content: Option<str> = .None }
+@derive(std.Json)
+struct Reaction { @std.Json(rename: "reactionType") kind: str = "" }
+
+@derive(std.Json)
+struct GraphMessage {
+    id: str
+    @std.Json(rename: "messageType") kind: str = "message"
+    @std.Json(rename: "createdDateTime") created: Option<str> = .None
+    @std.Json(rename: "lastEditedDateTime") edited: Option<str> = .None
+    @std.Json(rename: "deletedDateTime") deleted: Option<str> = .None
+    from: Option<Sender> = .None
+    body: Option<Body> = .None
+    reactions: Option<Vec<Reaction>> = .None
+}
+
+@derive(std.Json)
+struct Preview {
+    @std.Json(rename: "createdDateTime") created: Option<str> = .None
+    @std.Json(rename: "isDeleted") deleted: Option<bool> = .None
+    from: Option<Sender> = .None
+    body: Option<Body> = .None
+}
+
+@derive(std.Json)
+struct Member { @std.Json(rename: "userId") user: Option<str> = .None, @std.Json(rename: "displayName") name: Option<str> = .None }
+@derive(std.Json)
+struct Viewpoint {
+    @std.Json(rename: "isHidden") hidden: Option<bool> = .None
+    @std.Json(rename: "lastMessageReadDateTime") read: Option<str> = .None
+}
+
+@derive(std.Json)
+struct GraphChat {
+    id: str
+    topic: Option<str> = .None
+    @std.Json(rename: "chatType") kind: str = ""
+    @std.Json(rename: "lastUpdatedDateTime") updated: Option<str> = .None
+    members: Option<Vec<Member>> = .None
+    @std.Json(rename: "lastMessagePreview") preview: Option<Preview> = .None
+    viewpoint: Option<Viewpoint> = .None
+}
+
+@derive(std.Json)
+struct NewBody { @std.Json(rename: "contentType") kind: str, content: str }
+@derive(std.Json)
+struct NewMessage { body: NewBody }
+
+/// Unix milliseconds, or 0 without a date.
+priv fn time_of(text: Option<str>) -> i64 {
+    let .Some(t) = text else { return 0 }
+    match try std.time.parse_rfc3339(t) { .Ok(at) => at.ns / 1_000_000, .Err(_) => 0 }
+}
+
+/// Names go into one column as `id=name;id=name`.
+priv fn plain_name(text: Option<str>) -> str {
+    let name = (text ?? "").replace(";", ",").replace("=", "-").trim().clone()
+    if name.is_empty() { "Unknown" } else { name }
+}
+
+priv fn sender_of(from: Option<Sender>) -> Person {
+    let .Some(s) = from else { return Person {} }
+    if s.user is .Some(p) { return p.clone() }
+    if s.application is .Some(p) { return p.clone() }
+    Person {}
+}
+
+/// What a message says, as HTML.
+priv fn html_of(body: Option<Body>) -> str {
+    let .Some(b) = body else { return "" }
+    let content = (b.content ?? "").clone()
+    if b.kind == "html" { return content }
+    teams.core.text_to_html(content) ?? ""
+}
+
+/// Graph names some reactions and gives others as the emoji itself.
+priv fn emoji_of(kind: str) -> str {
+    match kind {
+        "like" => "👍"
+        "heart" => "❤"
+        "laugh" => "😂"
+        "surprised" => "😮"
+        "sad" => "😢"
+        "angry" => "😠"
+        _ => kind.replace("|", "").replace(" ", "")
+    }
+}
+
+/// As the store keeps them: `👍 5|❤ 2`.
+fn reactions_of(all: Vec<Reaction>) -> str {
+    let names: Vec<str> = []
+    let counts: Vec<u64> = []
+    for one in all {
+        let name = emoji_of(one.kind)
+        if name.is_empty() { continue }
+        let at = names.len()
+        for i in 0..names.len() { if names[i] == name { at = i } }
+        if at == names.len() { names.push(name); counts.push(0) }
+        counts[at] += 1
+    }
+    let out = ""
+    for i in 0..names.len() { out.push("${if i == 0 { "" } else { "|" }}${names[i]} ${counts[i]}") }
+    out
+}
+
+fn chat_from(c: GraphChat, me: str) -> teams.store.Chat {
+    let members = ""
+    let names = ""
+    for m in c.members ?? [] {
+        let id = m.user ?? ""
+        if id == me { continue }
+        let name = plain_name(m.name)
+        members.push("${if members.is_empty() { "" } else { ";" }}$id=$name")
+        names.push("${if names.is_empty() { "" } else { ", " }}$name")
+    }
+    let topic = (c.topic ?? "").trim().clone()
+    let title = if !topic.is_empty() { topic } else if !names.is_empty() { names } else { "Chat" }
+    let out = teams.store.Chat { id: c.id.clone(), kind: c.kind.clone(), title, members, last_message_at: time_of(c.updated) }
+    if c.preview is .Some(p) {
+        let from = sender_of(p.from)
+        out.last_message_at = time_of(p.created)
+        out.last_message_deleted = p.deleted ?? false
+        out.last_message_preview = teams.core.plain_text(html_of(p.body))
+        out.last_message_sender_id = from.id ?? ""
+        out.last_message_sender_name = plain_name(from.name)
+        let read = match c.viewpoint { .Some(view) => time_of(view.read), .None => 0 }
+        out.unread = out.last_message_sender_id != me && out.last_message_at > read
+    }
+    out
+}
+
+/// Nothing for the notes that Teams writes itself, as when somebody joins.
+fn message_from(m: GraphMessage, chat: str) -> Option<teams.store.Message> {
+    if m.kind != "message" { return .None }
+    let from = sender_of(m.from)
+    .Some(teams.store.Message {
+        conversation_id: chat.clone(), message_id: m.id.clone()
+        sender_id: from.id ?? "", sender_name: plain_name(from.name)
+        created_at: time_of(m.created)
+        edited_at: if m.edited.is_some() { .Some(time_of(m.edited)) } else { .None }
+        deleted: m.deleted.is_some()
+        body_html: html_of(m.body)
+        reactions: reactions_of(m.reactions ?? [])
+    })
+}
+
+/// The signed-in user.
+pub struct Account { pub app: App, priv tokens: Tokens, pub id: str = "", pub name: str = "" }
+
+priv fn ask(mut a: Account, url: str, body: Option<str>) -> str needs { Web, std.sys.Clock } fails { Trouble } {
+    keep_fresh(a.app, mut a.tokens)?
+    let headers: Vec<str> = ["Authorization: Bearer ${a.tokens.access}", "Accept: application/json"]
+    if body.is_some() { headers.push("Content-Type: application/json") }
+    let answer = Web.send(Ask { url: url.clone(), headers, body: body.clone() })?
+    if answer.status >= 200 && answer.status < 300 { return answer.body.clone() }
+    if answer.status == 401 { fail Trouble { text: "Microsoft wants you to sign in again.", signed_out: true } }
+    if answer.status == 429 { fail Trouble { text: "Microsoft asks for a break. Try again in a minute." } }
+    // An error page that isn't JSON has no reason to show, the number says it then.
+    let why = match try std.json.decode<GraphError>(answer.body) { .Ok(e) => e.error.message.clone(), .Err(_) => "" }
+    fail Trouble { text: "Microsoft answered with error ${answer.status}. $why" }
+}
+
+priv fn decoded<T: std.Json>(text: str) -> T fails { Trouble } {
+    try { std.json.decode<T>(text)? } catch { bad => fail Trouble { text: "Microsoft's answer looks different than expected: ${bad.format()}" } }
+}
+
+/// Finds out who signed in.
+pub fn open_account(app: App, move tokens: Tokens) -> Account needs { Web, std.sys.Clock } fails { Trouble } {
+    let a = Account { app: app.clone(), tokens }
+    let me = decoded<Me>(ask(mut a, "$GRAPH/me?$$select=id,displayName", .None)?)?
+    a.id = me.id.clone()
+    a.name = plain_name(me.name)
+    a
+}
+
+/// The chats with the newest messages, newest first.
+pub fn chats(mut a: Account) -> Vec<teams.store.Chat> needs { Web, std.sys.Clock } fails { Trouble } {
+    let out: Vec<teams.store.Chat> = []
+    let url = "$GRAPH/me/chats?$$expand=members,lastMessagePreview&$$orderby=lastMessagePreview/createdDateTime%20desc&$$top=50"
+    for _ in 0..MAX_PAGES {
+        let page = decoded<Page<GraphChat>>(ask(mut a, url, .None)?)?
+        for c in page.value {
+            let hidden = match c.viewpoint { .Some(view) => view.hidden ?? false, .None => false }
+            if !hidden { out.push(chat_from(c, a.id)) }
+        }
+        let .Some(next) = page.next else { break }
+        if !next.starts_with(GRAPH_HOST) { break }
+        url = next.clone()
+    }
+    out
+}
+
+/// The newest messages of a chat.
+pub fn messages(mut a: Account, chat: str) -> Vec<teams.store.Message> needs { Web, std.sys.Clock } fails { Trouble } {
+    let page = decoded<Page<GraphMessage>>(ask(mut a, "$GRAPH/chats/${encoded(chat)}/messages?$$top=50", .None)?)?
+    let out: Vec<teams.store.Message> = []
+    for m in page.value { if message_from(m, chat) is .Some(one) { out.push(one.clone()) } }
+    out
+}
+
+/// Sends a message and answers with it as Teams keeps it.
+pub fn send(mut a: Account, chat: str, html: str) -> Option<teams.store.Message> needs { Web, std.sys.Clock } fails { Trouble } {
+    let body = std.json.encode(NewMessage { body: NewBody { kind: "html", content: html.clone() } })
+    message_from(decoded<GraphMessage>(ask(mut a, "$GRAPH/chats/${encoded(chat)}/messages", .Some(body))?)?, chat)
+}

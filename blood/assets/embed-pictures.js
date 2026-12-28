@@ -16,7 +16,7 @@ const SYMBOLS = {
   teams: ["group", SOFT], "teams-on": ["group_fill", ACCENT], "activity-on": ["notifications_fill", ACCENT],
   calendar: ["calendar_month", SOFT], "calendar-on": ["calendar_month_fill", ACCENT],
   calls: ["call", SOFT], "calls-on": ["call_fill", ACCENT],
-  search: ["search", FAINT], edit: ["edit", SOFT], down: ["keyboard_arrow_down", SOFT], right: ["chevron_right", SOFT],
+  reload: ["refresh", SOFT], search: ["search", FAINT], edit: ["edit", SOFT], down: ["keyboard_arrow_down", SOFT], right: ["chevron_right", SOFT],
   muted: ["notifications_off", SOFT], video: ["videocam", INK], people: ["group", INK],
   format: ["format_color_text", SOFT], mood: ["mood", SOFT], attach: ["attach_file", SOFT], add: ["add", SOFT],
   send: ["send", FAINT], "send-on": ["send", ACCENT],

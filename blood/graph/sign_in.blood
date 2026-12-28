@@ -1,0 +1,195 @@
+/// Signs in the way Microsoft asks of desktop programs: in the user's own browser, which sends
+/// a one-time code back to this computer (OAuth 2.0 authorization code with PKCE, RFC 7636 and
+/// RFC 8252). This program never sees the password.
+namespace teams.graph
+
+/// The app registration that this program signs in as. Neither part is a secret.
+@derive(Eq, Show)
+pub struct App { pub client: str, pub tenant: str }
+
+/// Kept in memory only, so closing the program signs out.
+pub struct Tokens {
+    priv access: str
+    priv refresh: str
+    /// In Unix seconds, a little before the access token really runs out.
+    priv until: i64
+}
+
+/// One attempt to sign in.
+struct Attempt { state: str, verifier: str, port: u16 }
+
+const SCOPES: str = "openid profile offline_access User.Read Chat.ReadWrite"
+const LOGIN: str = "https://login.microsoftonline.com"
+const RANDOM_BYTES: u64 = 32
+const WAIT_SECONDS: i64 = 300
+const EARLY_SECONDS: i64 = 120
+const PAUSE_MS: i64 = 100
+const MAX_HEAD: u64 = 16_384
+
+priv fn now() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000_000 }
+
+/// An id as Microsoft shows it: 8-4-4-4-12 hexadecimal digits.
+pub fn is_id(text: str) -> bool {
+    if text.len() != 36 { return false }
+    for i in 0..36u64 {
+        let c = text.byte(i)
+        let dash = i == 8 || i == 13 || i == 18 || i == 23
+        let hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+        if dash != (c == '-') || (!dash && !hex) { return false }
+    }
+    true
+}
+
+priv fn random_text() -> str needs { std.sys.Random } fails { Trouble } {
+    let bytes = try { std.sys.Random.bytes(RANDOM_BYTES)? } catch { _ => fail Trouble { text: "This computer gave no random numbers." } }
+    std.enc.base64_str(bytes, .UrlNoPad)
+}
+
+fn challenge_of(verifier: str) -> str { std.enc.base64_str(std.crypto.sha256(verifier), .UrlNoPad) }
+
+priv fn encoded(text: str) -> str {
+    let out = ""
+    std.url.encode_component(mut out, text)
+    out
+}
+
+fn authorize_url(app: App, a: Attempt) -> str {
+    "$LOGIN/${app.tenant}/oauth2/v2.0/authorize?client_id=${app.client}&response_type=code&response_mode=query"
+        .concat("&redirect_uri=${encoded(redirect_of(a))}&scope=${encoded(SCOPES)}&state=${a.state}")
+        .concat("&code_challenge=${challenge_of(a.verifier)}&code_challenge_method=S256&prompt=select_account")
+}
+
+/// Microsoft ignores the port of a localhost address, so any free one will do.
+priv fn redirect_of(a: Attempt) -> str { "http://localhost:${a.port}" }
+
+/// What the browser brought back.
+@derive(Eq, Show)
+enum Reply {
+    Code(str)
+    Refused(str)
+    /// Some other request, as for the icon of the page, or one that this program did not start.
+    Other
+}
+
+/// Reads the first line of the browser's request, as `GET /?code=…&state=… HTTP/1.1`.
+fn read_reply(line: str, state: str) -> Reply {
+    let words = line.trim().split(" ")
+    if words.len() != 3 || words[0] != "GET" || !words[1].starts_with("/?") { return .Other }
+    let query = words[1][2..words[1].len()].clone()
+    let from = std.url.query_param(query, "state") ?? ""
+    if from != state { return .Other }
+    let code = std.url.query_param(query, "code") ?? ""
+    if !code.is_empty() { return .Code(code) }
+    let error = std.url.query_param(query, "error") ?? ""
+    if error.is_empty() { return .Other }
+    let more = std.url.query_param(query, "error_description") ?? error
+    .Refused(more.split("\n")[0].trim().clone())
+}
+
+priv fn page(text: str) -> str {
+    let html = "<!doctype html><meta charset=\"utf-8\"><title>Bloody Teams</title><body style=\"font:18px sans-serif;background:#0e0b0c;color:#f2eeee;text-align:center;padding-top:20vh\"><p>$text</p>"
+    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${html.len()}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n$html"
+}
+
+pub shareable service Browser {
+    fn open(url: str) fails { Trouble };
+}
+
+/// The user's own browser. `windows` is the folder of Windows, as [[windows_folder]] finds it.
+pub layer SystemBrowser(windows: str): Browser needs { std.sys.Process } {
+    fn open(url: str) fails { Trouble } {
+        let cmd = if std.os.target() is .Windows {
+            let c = std.sys.command("$windows\\System32\\rundll32.exe")
+            std.sys.arg(mut c, "url.dll,FileProtocolHandler")
+            c
+        } else if std.os.target() is .MacOs { std.sys.command("open") } else { std.sys.command("xdg-open") }
+        std.sys.arg(mut cmd, url)
+        cmd.timeout_ns = 20_000_000_000
+        let done = try { std.sys.Process.run_status(cmd)? } catch { _ => fail Trouble { text: "The browser could not be opened." } }
+        if done.status != .Code(0) { fail Trouble { text: "The browser could not be opened." } }
+    }
+}
+
+/// The first line of a request, or nothing if the browser sent none in time.
+priv fn read_line(fd: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock } {
+    let got = std.bytes.Bytes.new()
+    for _ in 0..20u64 {
+        let n = std.sys.Net.recv_upto(fd, mut got, MAX_HEAD) ?? 0
+        if n == 0 { std.time.sleep(std.time.millis(PAUSE_MS)) }
+        let text = std.text.from_utf8_lossy(got.view_of())
+        if text.contains("\r\n\r\n") || got.len() >= MAX_HEAD { return text.split("\r\n")[0].clone() }
+    }
+    ""
+}
+
+/// Opens the browser and waits until the user has signed in there. `stop` ends the wait.
+pub fn sign_in(app: App, stop: () -> bool) -> Tokens needs { Web, Browser, std.sys.Net, std.sys.Random, std.sys.Clock } fails { Trouble } {
+    if !is_id(app.client) || !is_id(app.tenant) { fail Trouble { text: "Both ids look like 01234567-89ab-cdef-0123-456789abcdef." } }
+    let listener = try { std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})? } catch { _ => fail Trouble { text: "This program could not wait for the browser." } }
+    defer std.sys.Net.close_quiet(move listener)
+    let port = try { std.sys.Net.set_nonblocking(listener, true)?; std.sys.Net.local_port(listener)? } catch { _ => fail Trouble { text: "This program could not wait for the browser." } }
+    let a = Attempt { state: random_text()?, verifier: random_text()?, port }
+    Browser.open(authorize_url(app, a))?
+    let code = wait_for_code(listener, a, stop)?
+    ask_tokens(app, "grant_type=authorization_code&code=${encoded(code)}&redirect_uri=${encoded(redirect_of(a))}&code_verifier=${a.verifier}", "")?
+}
+
+priv fn wait_for_code(listener: std.os.Fd, a: Attempt, stop: () -> bool) -> str needs { std.sys.Net, std.sys.Clock } fails { Trouble } {
+    let end = now() + WAIT_SECONDS
+    loop {
+        if stop() { fail Trouble { text: "The sign-in was stopped." } }
+        if now() > end { fail Trouble { text: "Nobody signed in within five minutes." } }
+        let .Ok(fd) = try std.sys.Net.accept_nonblocking(listener) else {
+            std.time.sleep(std.time.millis(PAUSE_MS))
+            continue
+        }
+        defer std.sys.Net.close_quiet(move fd)
+        let reply = read_reply(read_line(fd), a.state)
+        let text = match reply {
+            .Code(_) => "That is all here. Close this page and go back to Bloody Teams."
+            .Refused(_) => "The sign-in did not work. Bloody Teams says why."
+            .Other => "Nothing to see here."
+        }
+        // The page is only a courtesy: a browser that already hung up changes nothing.
+        let _ = try std.sys.Net.send(fd, page(text))
+        match reply {
+            .Code(code) => return code.clone()
+            .Refused(why) => fail Trouble { text: "Microsoft refused the sign-in: $why" }
+            .Other => {}
+        }
+    }
+}
+
+@derive(std.Json)
+struct TokenReply {
+    access_token: str = ""
+    refresh_token: str = ""
+    expires_in: i64 = 0
+    error: str = ""
+    error_description: str = ""
+}
+
+priv fn ask_tokens(app: App, form: str, old_refresh: str) -> Tokens needs { Web, std.sys.Clock } fails { Trouble } {
+    let answer = Web.send(Ask {
+        url: "$LOGIN/${app.tenant}/oauth2/v2.0/token"
+        headers: ["Content-Type: application/x-www-form-urlencoded"]
+        body: .Some("client_id=${app.client}&scope=${encoded(SCOPES)}&$form")
+    })?
+    let reply = try { std.json.decode<TokenReply>(answer.body)? } catch { _ => fail Trouble { text: "Microsoft's sign-in gave an answer that this program does not understand." } }
+    if answer.status != 200 || reply.access_token.is_empty() {
+        let why = reply.error_description.split("\n")[0].trim().clone()
+        fail Trouble { text: "Microsoft refused the sign-in: ${if why.is_empty() { reply.error.clone() } else { why }}", signed_out: reply.error == "invalid_grant" || reply.error == "interaction_required" }
+    }
+    Tokens {
+        access: reply.access_token.clone()
+        refresh: if reply.refresh_token.is_empty() { old_refresh.clone() } else { reply.refresh_token.clone() }
+        until: now() + reply.expires_in - EARLY_SECONDS
+    }
+}
+
+/// Gets a new access token when the old one is about to run out.
+fn keep_fresh(app: App, mut t: Tokens) needs { Web, std.sys.Clock } fails { Trouble } {
+    if now() < t.until { return }
+    if t.refresh.is_empty() { fail Trouble { text: "The sign-in has run out.", signed_out: true } }
+    t = ask_tokens(app, "grant_type=refresh_token&refresh_token=${encoded(t.refresh)}", t.refresh)?
+}

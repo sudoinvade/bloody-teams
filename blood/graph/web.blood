@@ -1,0 +1,81 @@
+/// One HTTPS request. The program `curl` sends it: Windows 10 and later bring it along, and it
+/// checks certificates with the system's own TLS. Blood's TLS has not been audited yet, and
+/// these requests carry the keys to somebody's chats.
+namespace teams.graph
+
+@derive(Eq)
+pub struct Ask {
+    pub url: str
+    /// Whole lines, as `Accept: application/json`.
+    pub headers: Vec<str> = []
+    /// Sent as a POST. Without it the request is a GET.
+    pub body: Option<str> = .None
+}
+
+@derive(Eq)
+pub struct Answer { pub status: u64, pub body: str }
+
+/// Why something did not work, in words for the user. Never holds a token.
+@derive(Eq, Show)
+pub struct Trouble {
+    pub text: str
+    /// The sign-in has run out or was taken back.
+    pub signed_out: bool = false
+}
+
+pub shareable service Web {
+    fn send(ask: Ask) -> Answer fails { Trouble };
+}
+
+const LIMIT_SECONDS: u64 = 30
+const LIMIT_BYTES: u64 = 16_000_000
+
+/// Puts text between the quotes of a curl config file.
+priv fn quoted(text: str) -> str {
+    text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+}
+
+/// The request as a config file for curl. It goes in through standard input, because other
+/// programs of the machine can read a command line.
+fn curl_config(ask: Ask) -> str {
+    let out = "url = \"${quoted(ask.url)}\"\n"
+    for line in ask.headers { out.push("header = \"${quoted(line)}\"\n") }
+    if ask.body is .Some(body) { out.push("data-raw = \"${quoted(body)}\"\n") }
+    out
+}
+
+/// curl writes the status after the body, on a line of its own.
+fn read_answer(out: str) -> Answer fails { Trouble } {
+    let end: u64 = 0
+    for i in 0..out.len() { if out.byte(i) == '\n' { end = i } }
+    let status = std.num.parse_u64(out[end..out.len()].trim()) ?? fail Trouble { text: "Microsoft gave no answer that this program understands." }
+    Answer { status, body: out[0..end].clone() }
+}
+
+/// Where Windows lies. Only used there.
+pub fn windows_folder() -> str needs { std.sys.Env } { std.sys.Env.var("SystemRoot") ?? "C:\\Windows" }
+
+/// `windows` is the folder of Windows, as [[windows_folder]] finds it.
+pub layer Curl(windows: str): Web needs { std.sys.Process } {
+    fn send(ask: Ask) -> Answer fails { Trouble } {
+        // The full path: a bare name could start a curl.exe that lies next to the program.
+        let cmd = std.sys.command(if std.os.target() is .Windows { "$windows\\System32\\curl.exe" } else { "curl" })
+        // `--disable` has to come first. It leaves the user's own curl settings out.
+        let args: Vec<str> = [
+            "--disable", "--config", "-", "--silent", "--show-error", "--proto", "=https"
+            "--max-time", "$LIMIT_SECONDS", "--max-filesize", "$LIMIT_BYTES", "--write-out", "\\n%{http_code}"
+        ]
+        for a in args { std.sys.arg(mut cmd, a) }
+        let out = try {
+            let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+            // curl that ends early says why in its own output, which `close` reads.
+            let _ = try child.write_all(curl_config(ask))
+            child.close_stdin()
+            child.close()?
+        } catch {
+            std.sys.IoError { kind, .. } => fail Trouble { text: if kind == .NotFound { "The program curl is missing on this computer." } else { "The request to Microsoft could not be sent." } }
+        }
+        if out.status != .Code(0) { fail Trouble { text: "No connection to Microsoft. ${out.stderr.trim()}" } }
+        read_answer(out.stdout)?
+    }
+}

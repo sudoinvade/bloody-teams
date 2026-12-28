@@ -1,0 +1,9 @@
+/// `teams.graph`: signs in at Microsoft and reads and sends chats through Microsoft Graph.
+Package {
+    name: "teams.graph"
+    caps: [.Clock, .Env, .Net, .Process, .Random]
+    deps: [
+        Dep { name: "teams.core" }
+        Dep { name: "teams.store", caps: [.Clock] }
+    ]
+}

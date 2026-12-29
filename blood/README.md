@@ -2,7 +2,7 @@
 
 A rebuild of this repository's Teams client in [Blood](https://github.com/anomalyco/blood), a language that is still pre-alpha. It is a fun project and stands on its own: nothing here is part of the Rust build.
 
-It starts with demo data. It can also sign in to a work or school account and show its chats, see [Sign in](#sign-in). That part has only been tried against a stand-in for Microsoft so far, not against the real one.
+It starts with demo data. It can also sign in to a work or school account and show its chats, see [Sign in](#sign-in). Reading and sending has only been tried against a stand-in for Microsoft so far. With the real one, only a refused sign-in has.
 
 ![The window with demo data](docs/window.png)
 
@@ -27,6 +27,8 @@ Do not sign in with a `--dev` build: Blood's [security notes](https://github.com
 On Windows the program is built by `.github/workflows/bloody-teams-windows.yml`. The run offers it as a download.
 
 ## Sign in
+
+![Signed in to an invented account](docs/signed-in.png)
 
 The program uses Microsoft Graph, the official interface. It only shows the chats of work and school accounts, not those of private ones. It needs an app registration in the company of the account:
 

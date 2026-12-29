@@ -26,7 +26,7 @@ public static class Win {
 [void][Win]::SetProcessDpiAwarenessContext([IntPtr]::new(-4))
 try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "The screen keeps its size: $_" }
 
-$env:BLOODY_TEAMS_CLIENT = '01234567-89ab-cdef-0123-456789abcdef'
+$env:BLOODY_TEAMS_CLIENT = '11111111-89ab-cdef-0123-456789abcdef'
 $env:BLOODY_TEAMS_TENANT = 'fedcba98-7654-3210-fedc-ba9876543210'
 $app = Start-Process (Resolve-Path $Program).Path -PassThru
 $handle = [IntPtr]::Zero
@@ -81,6 +81,7 @@ try {
     if (-not (Get-Process -Id $line.ProcessId -ErrorAction SilentlyContinue)) { throw 'The browser closed again.' }
     $query = [System.Web.HttpUtility]::ParseQueryString(([uri]$url).Query)
     foreach ($name in 'client_id', 'redirect_uri', 'state', 'code_challenge', 'scope') { if (-not $query[$name]) { throw "The address lost $name." } }
+    if ($query['client_id'] -ne $env:BLOODY_TEAMS_CLIENT -or -not $url.Contains("/$env:BLOODY_TEAMS_TENANT/")) { throw "The address has the wrong ids: $url" }
     Write-Host "::notice title=browser::$($line.Name) got the whole address"
     $page = Invoke-WebRequest "$($query['redirect_uri'])/?code=made-up&state=$($query['state'])" -UseBasicParsing
     if ($page.Content -notmatch 'go back to Bloody Teams') { throw 'The browser page looks wrong.' }

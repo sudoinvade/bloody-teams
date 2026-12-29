@@ -1,0 +1,312 @@
+/// Lays formatted text out in lines. The toolkit has no text with mixed formatting, so this
+/// measures word by word and says which piece of text goes where.
+namespace teams.app
+
+@derive(Copy, Eq, Show)
+struct Look {
+    bold: bool = false
+    /// There is no italic typeface in the toolkit yet: the window draws it in a softer color.
+    italic: bool = false
+    code: bool = false
+    link: bool = false
+    mention: bool = false
+    strike: bool = false
+    underline: bool = false
+    color: Option<u32> = .None
+    background: Option<u32> = .None
+    /// The text names a picture, such as an emoji.
+    picture: bool = false
+    /// Lines may end inside a word, as in a preview of one line.
+    anywhere: bool = false
+    size: f32 = BODY_SIZE
+}
+
+@derive(Eq, Show)
+struct Run { text: str, look: Look, width: f32 }
+
+@derive(Copy, Eq, Show)
+enum LineKind { Text, Code, Rule }
+
+@derive(Eq, Show)
+struct Line {
+    runs: Vec<Run>
+    kind: LineKind = .Text
+    indent: f32 = 0.0
+    quoted: bool = false
+    height: f32
+}
+
+const BODY_SIZE: f32 = 14.0
+const CODE_SIZE: f32 = 12.5
+const HEADING_SIZES: [f32; 3] = [20.0, 17.0, 15.0]
+const LINE_FACTOR: f32 = 1.45
+const INDENT_STEP: f32 = 18.0
+const QUOTE_INDENT: f32 = 12.0
+const RULE_HEIGHT: f32 = 13.0
+/// The least a rule takes. It is drawn as wide as its message.
+const RULE_WIDTH: f32 = 120.0
+const TAB: str = "    "
+const COLOR_MARK: str = "\u{fe0f}"
+const JOINER: str = "\u{200d}"
+const SKIN_TONES: [str; 5] = ["\u{1f3fb}", "\u{1f3fc}", "\u{1f3fd}", "\u{1f3fe}", "\u{1f3ff}"]
+
+struct Flow {
+    lines: Vec<Line> = []
+    runs: Vec<Run> = []
+    x: f32 = 0.0
+    /// Spaces filled the rest of the line: the next word starts a new one.
+    full: bool = false
+    max: f32
+    indent: f32 = 0.0
+    quoted: bool = false
+}
+
+fn font_of(look: Look) -> ui.Font {
+    if look.code { return ui.Font.sized(CODE_SIZE, ui.FACE_MONO) }
+    ui.Font.sized(look.size, if look.bold { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+}
+
+/// The lines of `spans` when no line may be wider than `max`.
+fn lay_out<Msg>(mut v: ui.View<Msg>, spans: Vec<teams.core.Span>, max: f32) -> Vec<Line> {
+    lay_out_as(mut v, spans, max, Look {})
+}
+
+fn lay_out_as<Msg>(mut v: ui.View<Msg>, spans: Vec<teams.core.Span>, max: f32, look: Look) -> Vec<Line> {
+    let f = Flow { max }
+    flow_spans(mut v, mut f, spans, look)
+    if !f.runs.is_empty() { break_line(mut f) }
+    f.lines.clone()
+}
+
+fn lines_width(lines: Vec<Line>) -> f32 {
+    let widest: f32 = 0.0
+    for line in lines {
+        let width = line.indent
+        for run in line.runs { width += run.width }
+        if line.kind is .Rule { width += RULE_WIDTH }
+        widest = std.num.max(widest, width)
+    }
+    widest
+}
+
+fn lines_height(lines: Vec<Line>) -> f32 {
+    let height: f32 = 0.0
+    for line in lines { height += line.height }
+    height
+}
+
+priv fn break_line(mut f: Flow) {
+    let tallest: f32 = if f.runs.is_empty() { BODY_SIZE } else { 0.0 }
+    for run in f.runs { tallest = std.num.max(tallest, if run.look.code { CODE_SIZE } else { run.look.size }) }
+    f.lines.push(Line { runs: std.mem.take(mut f.runs), indent: f.indent, quoted: f.quoted, height: std.f32.ceil(tallest * LINE_FACTOR) })
+    f.x = 0.0
+    f.full = false
+}
+
+/// Ends the current line when something is on it.
+priv fn fresh_line(mut f: Flow) { if !f.runs.is_empty() { break_line(mut f) } }
+
+/// The width of a text as the sum of its letters. The toolkit remembers a limited number of
+/// measured texts and guesses the width of the rest, so whole words would use that up.
+fn text_width<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font) -> f32 {
+    let width: f32 = 0.0
+    for c in text.chars() {
+        let letter = ""
+        std.text.push_char(mut letter, c)
+        width += v.measure_text(letter, font)
+    }
+    width
+}
+
+priv fn put(mut f: Flow, text: str, look: Look, width: f32) {
+    let last = f.runs.len()
+    if last > 0 && f.runs[last - 1].look == look {
+        f.runs[last - 1].text.push(text)
+        f.runs[last - 1].width += width
+    } else {
+        f.runs.push(Run { text: text.clone(), look, width })
+    }
+    f.x += width
+}
+
+/// Splits into words that keep the spaces after them.
+fn words_of(text: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let word = ""
+    let spaced = false
+    for c in text.chars() {
+        if c != ' ' && spaced {
+            words.push(word.clone())
+            word = ""
+            spaced = false
+        }
+        if c == ' ' { spaced = true }
+        std.text.push_char(mut word, c)
+    }
+    if !word.is_empty() { words.push(word) }
+    words
+}
+
+/// Text with its emoji taken out as pictures: the window has no color emoji on Linux.
+priv fn flow_text<Msg>(mut v: ui.View<Msg>, mut f: Flow, text: str, look: Look) {
+    let plain = ""
+    let letters: Vec<str> = []
+    for c in text.chars() {
+        let letter = ""
+        std.text.push_char(mut letter, c)
+        letters.push(letter)
+    }
+    let after_picture = false
+    for i in 0..letters.len() {
+        let letter = letters[i].clone()
+        // It only asks for the color version of the emoji before it.
+        if after_picture && letter == COLOR_MARK { continue }
+        after_picture = false
+        if letter.len() == 1 || picture_index(letter).is_none() || is_joined(letters, i) { plain.push(letter); continue }
+        after_picture = true
+        flow_words(mut v, mut f, plain, look)
+        plain = ""
+        let side = std.f32.round(look.size * 1.3)
+        if f.x > 0.0 && (f.full || f.x + side > f.max - f.indent) { break_line(mut f) }
+        f.runs.push(Run { text: letter, look: Look { picture: true, ..look }, width: side })
+        f.x += side
+    }
+    flow_words(mut v, mut f, plain, look)
+}
+
+/// Whether an emoji is one part of a longer one, such as a thumb with a skin tone.
+priv fn is_joined(letters: Vec<str>, at: u64) -> bool {
+    if at > 0 && letters[at - 1] == JOINER { return true }
+    let next = at + 1
+    if next < letters.len() && letters[next] == COLOR_MARK { next += 1 }
+    if next >= letters.len() { return false }
+    if letters[next] == JOINER { return true }
+    for tone in SKIN_TONES { if letters[next] == tone { return true } }
+    false
+}
+
+priv fn flow_words<Msg>(mut v: ui.View<Msg>, mut f: Flow, text: str, look: Look) {
+    let room = f.max - f.indent
+    let font = font_of(look)
+    if look.anywhere { flow_letters(mut v, mut f, text, look); return }
+    for word in words_of(text) {
+        let solid = word.trim_end().clone()
+        let width = text_width(mut v, solid, font)
+        let blank = v.measure_text(" ", font) * (word.len() - solid.len()).to_f32()
+        if !solid.is_empty() && f.x > 0.0 && (f.full || f.x + width > room) { break_line(mut f) }
+        if solid.is_empty() && f.runs.is_empty() { continue }
+        // A word wider than the line, such as an address, breaks anywhere.
+        if width > room { flow_letters(mut v, mut f, solid, look) } else if !solid.is_empty() { put(mut f, solid, look, width) }
+        if f.x + blank <= room { put(mut f, word[solid.len()..word.len()].clone(), look, blank) } else { f.full = true }
+    }
+}
+
+/// Fills lines letter by letter and keeps every space.
+priv fn flow_letters<Msg>(mut v: ui.View<Msg>, mut f: Flow, text: str, look: Look) {
+    let room = f.max - f.indent
+    for c in text.chars() {
+        let letter = ""
+        std.text.push_char(mut letter, c)
+        let width = v.measure_text(letter, font_of(look))
+        if f.x > 0.0 && f.x + width > room { break_line(mut f) }
+        put(mut f, letter, look, width)
+    }
+}
+
+priv fn flow_code_block<Msg>(mut v: ui.View<Msg>, mut f: Flow, code: str) {
+    fresh_line(mut f)
+    let look = Look { code: true }
+    let first = f.lines.len()
+    for source in code.split("\n") {
+        flow_letters(mut v, mut f, source.replace("\t", TAB), look)
+        break_line(mut f)
+    }
+    for at in first..f.lines.len() { f.lines[at].kind = .Code }
+}
+
+priv fn flow_spans<Msg>(mut v: ui.View<Msg>, mut f: Flow, spans: Vec<teams.core.Span>, look: Look) {
+    let after_block = false
+    for span in spans {
+        let block = span.is_block()
+        if block { fresh_line(mut f) }
+        // A block already ended its line.
+        let ended = after_block && span is .LineBreak
+        after_block = block
+        if ended { continue }
+        match span {
+            .Text(text) => flow_text(mut v, mut f, text, look)
+            .Bold(children) => flow_spans(mut v, mut f, children, Look { bold: true, ..look })
+            .Italic(children) => flow_spans(mut v, mut f, children, Look { italic: true, ..look })
+            .Code(text) => flow_text(mut v, mut f, text, Look { code: true, ..look })
+            .CodeBlock { language: _, code } => flow_code_block(mut v, mut f, code)
+            .Link { url: _, children } => flow_spans(mut v, mut f, children, Look { link: true, ..look })
+            .Mention { name, id: _ } => flow_text(mut v, mut f, "@$name", Look { mention: true, ..look })
+            .Strike(children) => flow_spans(mut v, mut f, children, Look { strike: true, ..look })
+            .Underline(children) => flow_spans(mut v, mut f, children, Look { underline: true, ..look })
+            .Superscript(children) | .Subscript(children) => flow_spans(mut v, mut f, children, Look { size: look.size * 0.75, ..look })
+            .Sized { size, children } => {
+                match size {
+                    .Small => flow_spans(mut v, mut f, children, Look { size: 11.0, ..look })
+                    .Large => flow_spans(mut v, mut f, children, Look { size: 20.0, ..look })
+                    .Hidden => ()
+                    .Pixels(px) => flow_spans(mut v, mut f, children, Look { size: std.num.min(px.to_f32(), 28.0), ..look })
+                }
+            }
+            .Colored { color, background, children } => {
+                flow_spans(mut v, mut f, children, Look { color: if color.is_some() { color } else { look.color }, background: if background.is_some() { background } else { look.background }, ..look })
+            }
+            .Heading { level, children } => {
+                let size = HEADING_SIZES[std.num.max(level, 1u32).to_u64() - 1]
+                flow_spans(mut v, mut f, children, Look { bold: true, size, ..look })
+                fresh_line(mut f)
+            }
+            .LineBreak => break_line(mut f)
+            .Rule => f.lines.push(Line { runs: [], kind: .Rule, indent: f.indent, quoted: f.quoted, height: RULE_HEIGHT })
+            .List { ordered, start, items } => {
+                f.indent += INDENT_STEP
+                let number = start
+                for item in items {
+                    fresh_line(mut f)
+                    flow_text(mut v, mut f, if ordered { "$number. " } else { "•  " }, look)
+                    flow_spans(mut v, mut f, item, look)
+                    number += 1
+                }
+                fresh_line(mut f)
+                f.indent -= INDENT_STEP
+            }
+            .Table { header_rows, aligns: _, rows } => {
+                let at: u64 = 0
+                for row in rows {
+                    let cell_at: u64 = 0
+                    for cell in row {
+                        if cell_at > 0 { flow_text(mut v, mut f, "  |  ", look) }
+                        flow_spans(mut v, mut f, cell, Look { bold: look.bold || at < header_rows, ..look })
+                        cell_at += 1
+                    }
+                    fresh_line(mut f)
+                    at += 1
+                }
+            }
+            .Image { url: _ } => {
+                flow_text(mut v, mut f, "[Image]", Look { italic: true, ..look })
+                fresh_line(mut f)
+            }
+            .Quote { message_id: _, children } | .BlockQuote(children) => {
+                let outside = f.quoted
+                f.quoted = true
+                f.indent += QUOTE_INDENT
+                flow_spans(mut v, mut f, children, look)
+                fresh_line(mut f)
+                f.indent -= QUOTE_INDENT
+                f.quoted = outside
+            }
+            .Indent { level, children } => {
+                let step = level.to_f32() * INDENT_STEP
+                f.indent += step
+                flow_spans(mut v, mut f, children, look)
+                fresh_line(mut f)
+                f.indent -= step
+            }
+        }
+    }
+}

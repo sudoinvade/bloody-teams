@@ -1,0 +1,69 @@
+/// Bloody Teams. It starts with the demo account, and the user can sign in to a real one.
+/// Everything lives in memory and is gone when it closes.
+namespace teams.app
+
+const WIDTH: f32 = 1180.0
+const HEIGHT: f32 = 760.0
+const WAIT_MS: u64 = 16
+/// How often the window looks for news while the worker has something to do.
+const TICK_MS: i64 = 100
+const QUIT_ROUNDS: u64 = 60
+const QUIT_PAUSE_MS: i64 = 50
+
+pub fn main() -> u8 fails { sql.Error, std.Malformed, std.compress.deflate.Error } {
+    provide { std.sys.Host, sql.sqlite.Memory, ui.WindowHost, std.tasks.PoolTasks } {
+        let windows = teams.graph.windows_folder()
+        provide { teams.graph.Curl(windows), teams.graph.SystemBrowser(windows) } {
+            let state = start()?
+            state.client = std.sys.Env.var("BLOODY_TEAMS_CLIENT") ?? ""
+            state.tenant = std.sys.Env.var("BLOODY_TEAMS_TENANT") ?? ""
+            let window = ui.Window.open(WIDTH, HEIGHT, "Bloody Teams", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+            if !window.is_open() { return 2 }
+            defer window.close()
+            let pixels = picture_pixels()?
+            let at: u64 = 0
+            for p in PICTURES {
+                let end = at + p.side * p.side * 4
+                state.pictures.push(window.upload_image(pixels[at..end], p.side, p.side))
+                at = end
+            }
+            let scene = ui.Scene.new<Msg>(WIDTH, HEIGHT)
+            let jobs = std.sync.Channel.new<Job>(0)
+            defer std.sync.Channel.release(move jobs)
+            let news = std.sync.Channel.new<News>(0)
+            defer std.sync.Channel.release(move news)
+            scope {
+                let worker = fork { work(jobs, news) }
+                defer { jobs.close(); std.tasks.Task.cancel(move worker) }
+                window.run_with(mut scene, mut state, WAIT_MS, draw, { mut s, move msg, move cmds =>
+                    if msg is .Tick {
+                        s.ticking = false
+                        loop {
+                            let .Ok(one) = news.try_recv() else { break }
+                            hear(mut s, move one)
+                        }
+                    } else { update(mut s, msg) }
+                    for job in move std.mem.take(mut s.jobs) { let _ = jobs.try_send(move job) }
+                    if s.waiting > 0 && !s.ticking {
+                        s.ticking = true
+                        cmds.after(std.time.millis(TICK_MS), .Tick)
+                    }
+                    move cmds
+                })
+                jobs.close()
+                // A message that was just sent gets a moment to go out. A request that hangs would
+                // hold the closed window for up to half a minute, so nothing else is waited for.
+                for _ in 0..QUIT_ROUNDS {
+                    if state.posting == 0 { break }
+                    let _ = try std.tasks.sleep(std.time.millis(QUIT_PAUSE_MS))
+                    loop {
+                        let .Ok(one) = news.try_recv() else { break }
+                        hear(mut state, move one)
+                    }
+                }
+                if state.waiting > 0 { std.sys.Process.exit(0) }
+            }
+            0
+        }
+    }
+}

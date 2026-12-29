@@ -1,0 +1,108 @@
+/// The window: a bar on top, the areas of Teams on the left, and the area that is open.
+namespace teams.app
+
+const TOP: f32 = 46.0
+const RAIL: f32 = 68.0
+const FRAME: f32 = 6.0
+const SEARCH: f32 = 420.0
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style { bg: .Some(rgb(BG)) })
+    let width = v.width()
+    let height = v.height()
+    v.col("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        draw_top(s, mut v, width)
+        v.row("areas", ui.Box { h: .Fill, gap: FRAME, pad: ui.Insets { left: 0.0, top: 0.0, right: FRAME, bottom: FRAME } }) { mut v =>
+            draw_rail(s, mut v)
+            match s.area {
+                .Chat => {
+                    draw_sidebar(s, mut v)
+                    draw_conversation(s, mut v, std.num.max(width - RAIL - sidebar_width(width) - 3.0 * FRAME, 200.0), height - TOP - FRAME)
+                }
+                .Activity => empty_area(s, mut v, "activity-on", "Activity", "Mentions, replies and reactions will be here.")
+                .Teams => empty_area(s, mut v, "teams-on", "Teams", "Your teams and their channels will be here.")
+                .Calendar => empty_area(s, mut v, "calendar-on", "Calendar", "Your meetings will be here.")
+                .Calls => empty_area(s, mut v, "calls-on", "Calls", "Calls and their history will be here.")
+                .Account => draw_account(s, mut v)
+            }
+        }
+    }
+}
+
+priv fn draw_top(s: State, mut v: ui.View<Msg>, width: f32) {
+    let bold = ink(mut v, INK, 14.0, ui.FACE_SEMIBOLD)
+    let demo = ink(mut v, LINK, 11.0, ui.FACE_SEMIBOLD)
+    let badge = v.style(ui.Style { bg: .Some(rgb(BADGE_BG)), corners: .Capsule })
+    let frame = v.style(ui.Style { bg: .Some(rgb(PANEL)), radius: 7.0 })
+    let input = v.style(ui.Style { bg: .Some(rgb(PANEL)), color: .Some(rgb(INK)), pad: ui.Insets.xy(4.0, 0.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
+    let link = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(RAISED)) })
+    let search = std.num.max(std.num.min(SEARCH, width - 480.0), 120.0)
+    // Equal room on both sides keeps the search in the middle.
+    let side = std.num.max((width - search) / 2.0, 0.0)
+    v.row("top", ui.Box { h: .Fixed(TOP), align: .Center }) { mut v =>
+        v.row("brand", ui.Box { w: .Fixed(side), h: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.xy(18.0, 0.0) }) { mut v =>
+            picture(s, mut v, "logo", "logo", 28.0)
+            v.text("name", "Bloody Teams", bold)
+            let label = match s.online { .Demo => "Demo", .SigningIn => "Signing in", .SignedIn => if s.waiting > 0 { "Loading" } else { "" } }
+            if !label.is_empty() {
+                v.row("demo", ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center, style: badge, pad: ui.Insets.xy(9.0, 0.0) }) { mut v => v.text("label", label, demo) }
+            }
+        }
+        v.row("search-frame", ui.Box { w: .Fixed(search), h: .Fixed(32.0), align: .Center, gap: 4.0, style: frame, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            picture(s, mut v, "symbol", "search", 18.0)
+            v.field("search", "Search messages, from:name", s.query, ui.FieldSpec { h: .Fixed(28.0), style: input }, { move text => Msg.Query(text) })
+            v.on_key(.Escape, ui.Mods {}, .ClearQuery)
+        }
+        v.row("me", ui.Box { w: .Fixed(side), h: .Fill, align: .Center, justify: .End, gap: 8.0, pad: ui.Insets.xy(16.0, 0.0) }) { mut v =>
+            if s.online is .Demo {
+                v.row("sign-in", ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center, style: link, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => v.text("label", "Sign in", bold) }
+                v.on_click(.Go(.Account))
+            }
+            v.row("account", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0) }) { mut v => person(s, mut v, "avatar", s.me_name, presence_of(s.me), 30.0, BG) }
+            v.on_click(.Go(.Account))
+            v.describe(0, "Account")
+        }
+    }
+}
+
+priv fn draw_rail(s: State, mut v: ui.View<Msg>) {
+    let every: Vec<u64> = [ix for ix in 0..s.chats.len()]
+    v.col("rail", ui.Box { w: .Fixed(RAIL), h: .Fill, gap: 4.0, pad: ui.Insets.xy(FRAME, 0.0) }) { mut v =>
+        rail_item(s, mut v, .Activity, "Activity", "activity", 0)
+        rail_item(s, mut v, .Chat, "Chat", "chat", unread_in(s, every))
+        rail_item(s, mut v, .Teams, "Teams", "teams", 0)
+        rail_item(s, mut v, .Calendar, "Calendar", "calendar", 0)
+        rail_item(s, mut v, .Calls, "Calls", "calls", 0)
+    }
+}
+
+priv fn rail_item(s: State, mut v: ui.View<Msg>, area: Area, label: str, symbol: str, unread: u64) {
+    let on = s.area == area
+    let style = v.style(ui.Style { radius: 9.0, bg: if on { .Some(rgb(RAISED)) } else { .None }, hover_bg: .Some(rgb(if on { RAISED } else { HOVER })) })
+    let text = ink(mut v, if on { LINK } else { SOFT }, 10.5, ui.FACE_MEDIUM)
+    v.col(label, ui.Box { h: .Fixed(54.0), align: .Center, justify: .Center, gap: 3.0, style }) { mut v =>
+        v.stack("symbol", ui.Box { w: .Fixed(46.0), h: .Fixed(25.0) }) { mut v =>
+            v.row("place", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => picture(s, mut v, "picture", if on { "$symbol-on" } else { symbol.clone() }, 24.0) }
+            if unread > 0 { v.row("badge", ui.Box { h: .Hug, justify: .End }) { mut v => count_badge(mut v, "count", unread) } }
+        }
+        v.text("label", label, text)
+    }
+    v.on_click(.Go(area))
+}
+
+priv fn empty_area(s: State, mut v: ui.View<Msg>, symbol: str, title: str, text: str) {
+    let panel = v.style(ui.Style { bg: .Some(rgb(PANEL)), radius: 10.0 })
+    v.col("area", ui.Box { h: .Fill, style: panel }) { mut v => not_built(s, mut v, symbol, title, text) }
+}
+
+/// Says plainly that a part of Teams is not there yet.
+fn not_built(s: State, mut v: ui.View<Msg>, symbol: str, title: str, text: str) {
+    let big = ink(mut v, INK, 18.0, ui.FACE_SEMIBOLD)
+    let soft = ink(mut v, SOFT, 13.5, ui.FACE_REGULAR)
+    v.col("not-built", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 10.0 }) { mut v =>
+        picture(s, mut v, "symbol", symbol, 40.0)
+        v.text("title", title, big)
+        v.text("text", text, soft)
+        v.text("state", "This part is not built yet.", soft)
+    }
+}

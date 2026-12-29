@@ -1,0 +1,54 @@
+/// Where the user signs in and out.
+namespace teams.app
+
+const FORM: f32 = 440.0
+
+fn draw_account(s: State, mut v: ui.View<Msg>) {
+    let panel = v.style(ui.Style { bg: .Some(rgb(PANEL)), radius: 10.0 })
+    let title = ink(mut v, INK, 20.0, ui.FACE_SEMIBOLD)
+    let soft = ink(mut v, SOFT, 13.5, ui.FACE_REGULAR)
+    let warn = ink(mut v, LINK, 13.5, ui.FACE_REGULAR)
+    v.col("area", ui.Box { h: .Fill, align: .Center, justify: .Center, style: panel }) { mut v =>
+        v.col("form", ui.Box { w: .Fixed(FORM), h: .Hug, gap: 12.0 }) { mut v =>
+            match s.online {
+                .Demo => {
+                    v.text("title", "Sign in to Teams", title)
+                    v.text("hint", "For a work or school account. Your browser opens, and this program never sees your password. The sign-in ends when you close the program.", soft)
+                    form_field(mut v, "Application (client) ID", s.client, { move text => Msg.Client(text) })
+                    form_field(mut v, "Directory (tenant) ID", s.tenant, { move text => Msg.Tenant(text) })
+                    wide_button(mut v, "Sign in", .SignIn)
+                }
+                .SigningIn => {
+                    v.text("title", "Continue in your browser", title)
+                    v.text("hint", "Sign in on the page that just opened. Then this window shows your chats.", soft)
+                    wide_button(mut v, "Cancel", .SignOut)
+                }
+                .SignedIn => {
+                    v.text("title", s.me_name, title)
+                    v.text("hint", "You are signed in. New messages show when you open a chat or press the reload button above the chat list.", soft)
+                    wide_button(mut v, "Sign out", .SignOut)
+                }
+            }
+            if !s.problem.is_empty() { v.text("problem", s.problem, warn) }
+        }
+    }
+}
+
+priv fn form_field(mut v: ui.View<Msg>, label: str, value: str, on: |move str| -> Msg from { on }) {
+    let name = ink(mut v, SOFT, 12.0, ui.FACE_REGULAR)
+    let frame = v.style(ui.Style { bg: .Some(rgb(HOVER)), radius: 7.0, border_w: 1.0, border: .Some(rgb(EDGE_LINE)) })
+    let input = v.style(ui.Style { bg: .Some(rgb(HOVER)), color: .Some(rgb(INK)), pad: ui.Insets.xy(4.0, 0.0), font: ui.Font.sized(13.5, ui.FACE_REGULAR) })
+    v.col(label, ui.Box { h: .Hug, gap: 4.0 }) { mut v =>
+        v.text("name", label, name)
+        v.row("frame", ui.Box { h: .Fixed(36.0), align: .Center, style: frame, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.field("value", "01234567-89ab-cdef-0123-456789abcdef", value, ui.FieldSpec { h: .Fixed(30.0), style: input }, on)
+        }
+    }
+}
+
+priv fn wide_button(mut v: ui.View<Msg>, label: str, move msg: Msg) {
+    let style = v.style(ui.Style { bg: .Some(rgb(BLOOD)), radius: 7.0 })
+    let text = ink(mut v, 0xffffff, 14.0, ui.FACE_SEMIBOLD)
+    v.row(label, ui.Box { h: .Fixed(38.0), align: .Center, justify: .Center, style }) { mut v => v.text("label", label, text) }
+    v.on_click(move msg)
+}

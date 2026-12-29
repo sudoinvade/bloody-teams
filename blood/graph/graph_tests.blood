@@ -1,0 +1,158 @@
+namespace teams.graph
+
+const CLIENT: str = "01234567-89ab-cdef-0123-456789abcdef"
+const TENANT: str = "fedcba98-7654-3210-fedc-ba9876543210"
+
+fn app() -> App { App { client: CLIENT, tenant: TENANT } }
+
+/// Answers by the end of the address and notes what was asked.
+layer Fake(asked: std.sync.Shared<std.sync.Mutex<Vec<str>>>): Web {
+    fn send(ask: Ask) -> Answer fails { Trouble } {
+        std.sync.Shared.with_mutex(asked, { mut all => all.push("${ask.url} ${ask.body ?? ""}") })
+        let body = if ask.url.ends_with("/token") {
+            r#"{"token_type":"Bearer","access_token":"key","refresh_token":"next","expires_in":0}"#
+        } else if ask.url.contains("/me?") {
+            r#"{"id":"me","displayName":"Dana Demo"}"#
+        } else if ask.url.contains("/me/chats") {
+            r#"{"value":[
+                {"id":"a","topic":null,"chatType":"oneOnOne","viewpoint":{"isHidden":false,"lastMessageReadDateTime":"2026-12-28T10:00:00Z"},
+                 "members":[{"userId":"me","displayName":"Dana Demo"},{"userId":"m","displayName":"Mara; Lind=qvist"}],
+                 "lastMessagePreview":{"createdDateTime":"2026-12-28T11:00:00.5Z","isDeleted":false,"from":{"user":{"id":"m","displayName":"Mara"}},"body":{"contentType":"html","content":"<p>Hi <b>there</b></p>"}}},
+                {"id":"b","topic":"Hidden","chatType":"group","viewpoint":{"isHidden":true}},
+                {"id":"c","topic":"Empty","chatType":"group","lastUpdatedDateTime":"2026-12-01T00:00:00Z","members":null,"lastMessagePreview":null}
+            ],"@odata.nextLink":"https://evil.example/v1.0/me/chats"}"#
+        } else if ask.body.is_some() {
+            r#"{"id":"9","createdDateTime":"2026-12-28T12:00:00Z","from":{"user":{"id":"me","displayName":"Dana Demo"}},"body":{"contentType":"html","content":"<p>Yes</p>"}}"#
+        } else if ask.url.contains("/gone/") {
+            return Answer { status: 403, body: r#"{"error":{"code":"Forbidden","message":"Not yours."}}"# }
+        } else {
+            r#"{"value":[
+                {"id":"2","messageType":"message","createdDateTime":"2026-12-28T11:00:00Z","lastEditedDateTime":null,"deletedDateTime":null,"from":{"application":{"id":"bot","displayName":"Wiki Bot"}},
+                 "body":{"contentType":"text","content":"a < b"},"reactions":[{"reactionType":"like"},{"reactionType":"👍"},{"reactionType":"heart"}]},
+                {"id":"1","messageType":"systemEventMessage","from":null,"body":{"contentType":"html","content":"<systemEventMessage/>"}}
+            ]}"#
+        }
+        Answer { status: 200, body }
+    }
+}
+
+/// Signs in at once: sends the answer of Microsoft to the waiting program.
+layer QuickBrowser(refuse: bool): Browser needs { std.sys.Net } {
+    fn open(url: str) fails { Trouble } {
+        let query = url.split("?")[1].clone()
+        let state = std.url.query_param(query, "state") ?? ""
+        let back = std.url.query_param(query, "redirect_uri") ?? ""
+        let port = std.num.parse_u64(back.split(":")[2]) ?? 0
+        for path in ["/favicon.ico", "/?code=wrong&state=other", if refuse { "/?error=access_denied&error_description=No+way&state=$state" } else { "/?code=one%2Ftwo&state=$state" }] {
+            try {
+                let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), .None)?
+                defer std.sys.Net.close_quiet(move fd)
+                std.sys.Net.send(fd, "GET $path HTTP/1.1\r\nHost: localhost\r\n\r\n")?
+            } catch { _ => fail Trouble { text: "The test could not connect." } }
+        }
+    }
+}
+
+test "a request for curl keeps quotes and line breaks inside their value" {
+    let text = curl_config(Ask { url: "https://a.example/", headers: ["X: 1"], body: .Some("{\"a\": \"b\\n\"}\nurl = \"x\"") })
+    assert text == "url = \"https://a.example/\"\nheader = \"X: 1\"\ndata-raw = \"{\\\"a\\\": \\\"b\\\\n\\\"}\\nurl = \\\"x\\\"\"\n"
+}
+
+test "curl's answer ends with the status" {
+    assert read_answer("{\n}\n200")? == Answer { status: 200, body: "{\n}" }
+    assert read_answer("\n404")? == Answer { status: 404, body: "" }
+    assert (try read_answer("nothing")) is .Err(_)
+}
+
+test "the challenge follows the example of RFC 7636" {
+    assert challenge_of("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+}
+
+test "only the reply to this sign-in counts" {
+    assert read_reply("GET /?code=a%2Fb&state=s HTTP/1.1", "s") == .Code("a/b")
+    assert read_reply("GET /?code=a&state=other HTTP/1.1", "s") == .Other
+    assert read_reply("GET /?code=a HTTP/1.1", "s") == .Other
+    assert read_reply("POST /?code=a&state=s HTTP/1.1", "s") == .Other
+    assert read_reply("GET /favicon.ico HTTP/1.1", "s") == .Other
+    assert read_reply("GET /?error=access_denied&state=s HTTP/1.1", "s") == .Refused("access_denied")
+    assert read_reply("", "s") == .Other
+}
+
+test "ids are checked before they go into an address" {
+    assert is_id(CLIENT)
+    assert !is_id("01234567-89ab-cdef-0123-456789abcde/")
+    assert !is_id("")
+}
+
+test "signing in, then chats, messages and sending" {
+    let asked = std.sync.Shared.new_mutex<Vec<str>>([])
+    defer std.sync.Shared.release_mutex(move asked)
+    provide { std.sys.Host, Fake(asked), QuickBrowser(false) } {
+        let account = open_account(app(), sign_in(app(), { => false })?)?
+        assert account.id == "me" && account.name == "Dana Demo"
+        let list = chats(mut account)?
+        assert list.len() == 2
+        assert list[0].title == "Mara, Lind-qvist" && list[0].members == "m=Mara, Lind-qvist"
+        assert list[0].unread && list[0].last_message_preview == "Hi there"
+        assert list[1].title == "Empty" && !list[1].unread && list[1].last_message_at > 0
+        let page = messages(mut account, "a")?
+        assert page.len() == 1
+        assert page[0].sender_name == "Wiki Bot" && page[0].reactions == "👍 2|❤ 1"
+        assert page[0].body_html.contains("a &lt; b")
+        let .Some(sent) = send(mut account, "19:x@thread.v2", "<p>\"Yes\"</p>")? else { assert false; return }
+        assert sent.sender_id == "me" && sent.message_id == "9"
+        let .Err(trouble) = try messages(mut account, "gone") else { assert false; return }
+        assert trouble.text.contains("Not yours.")
+    }
+    let all = std.sync.Shared.with_mutex(asked, { list => list.clone() })
+    assert all[0].contains("code=one%2Ftwo") && all[0].contains("code_verifier=")
+    let refreshed = false
+    let sent = false
+    for one in all {
+        assert one.starts_with("https://login.microsoftonline.com/$TENANT/") || one.starts_with(GRAPH_HOST)
+        if one.contains("refresh_token=next") { refreshed = true }
+        if one.contains("/chats/19%3Ax%40thread.v2/messages") && one.contains("\"contentType\":\"html\"") { sent = true }
+    }
+    assert refreshed && sent
+}
+
+test "a refused or stopped sign-in says so" {
+    let asked = std.sync.Shared.new_mutex<Vec<str>>([])
+    defer std.sync.Shared.release_mutex(move asked)
+    provide { std.sys.Host, Fake(asked), QuickBrowser(true) } {
+        let .Err(refused) = try sign_in(app(), { => false }) else { assert false; return }
+        assert refused.text == "Microsoft refused the sign-in: No way"
+        let .Err(stopped) = try sign_in(app(), { => true }) else { assert false; return }
+        assert stopped.text == "The sign-in was stopped."
+    }
+}
+
+test "a note of Teams itself leaves a chat read" {
+    let c = std.json.decode<GraphChat>(r#"{"id":"a","chatType":"group","viewpoint":{"lastMessageReadDateTime":"2026-12-01T00:00:00Z"},"lastMessagePreview":{"messageType":"systemEventMessage","createdDateTime":"2026-12-28T11:00:00Z","from":null,"body":{"contentType":"html","content":"<systemEventMessage/>"}}}"#)?
+    let chat = chat_from(c, "me")
+    assert !chat.unread && chat.last_message_sender_name == "" && chat.last_message_at > 0
+}
+
+/// Loses the connection, or breaks down, after the message was on its way.
+layer Shaky(status: u64): Web {
+    fn send(_ask: Ask) -> Answer fails { Trouble } {
+        if status == 0 { fail Trouble { text: "Lost.", unsure: true } }
+        Answer { status, body: "not json" }
+    }
+}
+
+test "only a message that may have arrived comes with a warning" {
+    for (status, warned) in [(0u64, true), (503u64, true), (403u64, false)] {
+        provide { std.sys.Clock.Fixed, Shaky(status) } {
+            let a = Account { app: app(), tokens: Tokens { access: "key", refresh: "", until: now() + 1000 } }
+            match try send(mut a, "c", "<p>x</p>") {
+                .Ok(_) => assert false
+                .Err(t) => assert t.unsure == warned && t.text.contains("may have arrived") == warned
+            }
+        }
+    }
+    provide { std.sys.Clock.Fixed, Shaky(201) } {
+        let a = Account { app: app(), tokens: Tokens { access: "key", refresh: "", until: now() + 1000 } }
+        assert send(mut a, "c", "<p>x</p>")?.is_none()
+    }
+}

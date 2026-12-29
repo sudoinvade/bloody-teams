@@ -1,0 +1,96 @@
+namespace teams.store
+
+priv fn chat(id: str, at: i64, unread: bool) -> Chat {
+    Chat { id: id.clone(), kind: "group", title: "Chat $id", last_message_at: at, unread }
+}
+
+priv fn message(chat_id: str, id: str, at: i64, body: str) -> Message {
+    Message { conversation_id: chat_id.clone(), message_id: id.clone(), sender_id: "mara", sender_name: "Mara Lindqvist", created_at: at, body_html: body.clone() }
+}
+
+test "chats come newest first and can be marked read" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        upsert_chat(chat("a", 1, true))?
+        upsert_chat(chat("b", 2, false))?
+        let list = chats()?
+        assert list.len() == 2 && list[0].id == "b" && list[1].unread
+        mark_read("a")?
+        assert !chats()?[1].unread
+    }
+}
+
+test "migrating twice keeps the data" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        upsert_chat(chat("a", 1, true))?
+        migrate()?
+        assert chats()?.len() == 1
+    }
+}
+
+test "messages come oldest first, only the newest ones, and an update replaces" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        for i in 1..=4u64 { upsert_message(message("a", "m$i", i.to_i64(), "<p>text $i</p>"))? }
+        upsert_message(message("b", "x", 9, "<p>other</p>"))?
+        upsert_message(Message { edited_at: .Some(8), ..message("a", "m4", 4, "<p>changed</p>") })?
+        let list = messages("a", 3)?
+        assert list.len() == 3 && list[0].message_id == "m2"
+        assert list[2].body_html == "<p>changed</p>" && list[2].edited_at == .Some(8)
+    }
+}
+
+test "a sent message becomes the chat's last one" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        upsert_chat(chat("a", 1, true))?
+        upsert_chat(chat("b", 2, false))?
+        send(message("a", "s1", 5, "<p>hi &amp; bye</p>"))?
+        let first = chats()?[0].clone()
+        assert first.id == "a" && first.last_message_preview == "hi & bye" && !first.unread
+        assert messages("a", 10)?.len() == 1
+    }
+}
+
+test "search finds word beginnings, senders and accents, and forgets deleted and old text" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        upsert_message(message("a", "m1", 1, "<p>The <b>release</b> plan</p>"))?
+        upsert_message(message("a", "m2", 2, "<p>Voilà, prête</p>"))?
+        assert search("rel pla", 10)?.len() == 1
+        assert search("rel nothing", 10)?.is_empty()
+        assert search("prete", 10)?[0].message_id == "m2"
+        assert search("from:mara", 10)?.len() == 2
+        assert search("from:release", 10)?.is_empty()
+        assert search("from:mara plan", 10)?.len() == 1
+        assert search("from:nobody plan", 10)?.is_empty()
+        assert search(" \" * ", 10)?.is_empty()
+        upsert_message(message("a", "m1", 1, "<p>new words</p>"))?
+        assert search("release", 10)?.is_empty()
+        upsert_message(Message { deleted: true, ..message("a", "m2", 2, "<p>Voilà, prête</p>") })?
+        assert search("prete", 10)?.is_empty()
+    }
+}
+
+test "search splits at any white space and leaves out messages without words" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        upsert_message(message("a", "m1", 1, "<p>release the plan</p>"))?
+        upsert_message(message("a", "m2", 2, "<img src=\"x\">"))?
+        assert search("release\tplan", 10)?.len() == 1
+        assert search("release\u{a0}plan", 10)?.len() == 1
+        assert search("from:mara", 10)?.len() == 1
+    }
+}
+
+test "the messages around one of them" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        for i in 1..10i64 { upsert_message(message("a", "m$i", i / 2, "<p>x</p>"))? }
+        let around = messages_around("a", "m5", 2)?
+        let ids: Vec<str> = [m.message_id.clone() for m in around]
+        assert ids == ["m3", "m4", "m5", "m6", "m7"]
+        assert messages_around("a", "gone", 2)?.is_empty()
+    }
+}

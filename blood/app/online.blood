@@ -1,0 +1,259 @@
+/// The signed-in account. A worker task talks to Microsoft, so that the window never waits:
+/// the window hands it jobs and hears what came of them.
+namespace teams.app
+
+@derive(Copy, Eq, Show)
+enum Online { Demo, SigningIn, SignedIn }
+
+enum Job {
+    /// `attempt` tells the answers of an abandoned sign-in from those of the current one.
+    SignIn { app: teams.graph.App, attempt: u64 }
+    SignOut
+    LoadChats
+    LoadMessages(str)
+    /// `text` is what the user typed. It comes back if the message could not be sent.
+    Post { chat: str, html: str, text: str }
+}
+
+enum News {
+    SignedIn { attempt: u64, id: str, name: str }
+    Chats(Vec<teams.store.Chat>)
+    Messages { chat: str, all: Vec<teams.store.Message> }
+    /// Without the message when Microsoft took it but did not say how it looks.
+    Sent { chat: str, message: Option<teams.store.Message> }
+    NotSent { chat: str, text: str }
+    SignInFailed { attempt: u64, text: str }
+    Trouble(teams.graph.Trouble)
+    /// The end of every job, whatever came of it.
+    Done
+}
+
+/// Does the jobs one after the other until their channel is closed.
+fn work(jobs: std.sync.Channel<Job>, news: std.sync.Channel<News>) needs { teams.graph.Web, teams.graph.Browser, std.sys.Net, std.sys.Random, std.sys.Clock } {
+    // One when signed in, else none.
+    let account: Vec<teams.graph.Account> = []
+    loop {
+        let .Ok(job) = try jobs.recv() else { return }
+        // The window is gone. Only messages still have to go out.
+        if jobs.is_closed() && !(job is .Post { .. }) { continue }
+        try {
+            match move job {
+                .SignIn { app, attempt } => {
+                    account = []
+                    try {
+                        let tokens = teams.graph.sign_in(app, { => jobs.is_closed() || jobs.len() > 0 })?
+                        let a = teams.graph.open_account(app, move tokens)?
+                        let _ = news.try_send(.SignedIn { attempt, id: a.id.clone(), name: a.name.clone() })
+                        account.push(move a)
+                    } catch { t => { let _ = news.try_send(.SignInFailed { attempt, text: t.text.clone() }) } }
+                }
+                .SignOut => account = []
+                .LoadChats => if !account.is_empty() { let _ = news.try_send(.Chats(teams.graph.chats(mut account[0])?)) }
+                .LoadMessages(chat) => if !account.is_empty() {
+                    let all = teams.graph.messages(mut account[0], chat)?
+                    let _ = news.try_send(.Messages { chat: move chat, all: move all })
+                }
+                .Post { chat, html, text } => if !account.is_empty() {
+                    let sent = try teams.graph.send(mut account[0], chat, html)
+                    match move sent {
+                        .Ok(m) => { let _ = news.try_send(.Sent { chat: move chat, message: move m }) }
+                        .Err(trouble) => {
+                            let _ = news.try_send(.NotSent { chat: move chat, text: move text })
+                            fail move trouble
+                        }
+                    }
+                }
+            }
+        } catch { trouble => { let _ = news.try_send(.Trouble(trouble)) } }
+        let _ = news.try_send(.Done)
+    }
+}
+
+/// Hands a job to the worker with the next round of the window.
+priv fn give(mut s: State, move job: Job) {
+    s.jobs.push(move job)
+    s.waiting += 1
+}
+
+fn begin_sign_in(mut s: State) {
+    let app = teams.graph.App { client: s.client.trim().clone(), tenant: s.tenant.trim().clone() }
+    if !teams.graph.is_id(app.client) || !teams.graph.is_id(app.tenant) {
+        s.problem = "Both ids look like 01234567-89ab-cdef-0123-456789abcdef."
+        return
+    }
+    s.attempt += 1
+    s.online = .SigningIn
+    give(mut s, .SignIn { app, attempt: s.attempt })
+}
+
+/// The user signs out, so nothing of the account stays.
+fn leave(mut s: State) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    s.saved = []
+    s.saved_for = ""
+    sign_out(mut s)?
+}
+
+/// Also ends a sign-in that still waits for the browser. The demo comes back.
+fn sign_out(mut s: State) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if s.online is .Demo { return }
+    let was_in = s.online is .SignedIn
+    s.online = .Demo
+    give(mut s, .SignOut)
+    if !was_in { return }
+    empty(mut s, ME, ME_NAME)?
+    fill_demo(s.now, s.today)?
+    open_chat(mut s, FIRST_CHAT)?
+}
+
+/// Forgets every chat, and what was typed and searched in them.
+priv fn empty(mut s: State, me: str, name: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    teams.store.clear()?
+    s.me = me.clone()
+    s.me_name = name.clone()
+    s.open = ""
+    s.draft = ""
+    s.drafts = []
+    s.returned = Draft { chat: "", text: "" }
+    s.query = ""
+    s.kept = ""
+    s.filter = .All
+    find(mut s)?
+    open_chat(mut s, "")?
+}
+
+fn reload(mut s: State) {
+    if !(s.online is .SignedIn) { return }
+    give(mut s, .LoadChats)
+    if !s.open.is_empty() { give(mut s, .LoadMessages(s.open.clone())) }
+}
+
+/// Takes in what the worker has to say.
+fn hear(mut s: State, move news: News) needs { sql.Db, std.sys.Clock } {
+    read_clock(mut s)
+    try { take_in(mut s, move news)? } catch { e => s.problem = "The local database did not answer: $e" }
+}
+
+priv fn take_in(mut s: State, move news: News) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let signed_in = s.online is .SignedIn
+    match move news {
+        .Done => if s.waiting > 0 { s.waiting -= 1 }
+        .SignedIn { attempt, id, name } => {
+            if !(s.online is .SigningIn) || attempt != s.attempt { return }
+            empty(mut s, id, name)?
+            if s.saved_for == id { s.drafts = std.mem.take(mut s.saved) }
+            s.saved = []
+            s.saved_for = ""
+            s.online = .SignedIn
+            s.area = .Chat
+            give(mut s, .LoadChats)
+        }
+        .SignInFailed { attempt, text } => {
+            if !(s.online is .SigningIn) || attempt != s.attempt { return }
+            sign_out(mut s)?
+            s.area = .Account
+            s.problem = move text
+        }
+        .Chats(all) => if signed_in {
+            for chat in all {
+                let one = chat.clone()
+                // Read here, but Microsoft does not know that yet.
+                for old in s.chats { if old.id == one.id && !old.unread && old.last_message_at >= one.last_message_at { one.unread = false } }
+                teams.store.upsert_chat(one)?
+            }
+            show_chats(mut s)?
+            if s.open.is_empty() && !s.chats.is_empty() { visit(mut s, s.chats[0].id.clone())? }
+        }
+        .Messages { chat, all } => if signed_in {
+            for m in all { teams.store.upsert_message(m)? }
+            if chat == s.open && !s.past {
+                let newest = teams.store.messages(chat, PAGE)?
+                let hit_there = s.target.is_none()
+                for m in newest { if s.target is .Some(id) && id == m.message_id { hit_there = true } }
+                // A search hit that newer messages push off the page stays on screen.
+                if hit_there { show_newest(mut s, move newest)? } else { s.past = true }
+            }
+            find(mut s)?
+        }
+        .Sent { chat, message } => {
+            s.posting = std.num.max(s.posting, 1) - 1
+            if !signed_in { return }
+            if message is .Some(m) { teams.store.send(m)? } else { give(mut s, .LoadMessages(chat.clone())) }
+            if chat == s.open {
+                s.back = 0.0
+                s.target = .None
+                s.past = false
+                show_messages(mut s, teams.store.messages(chat, PAGE)?)
+            }
+            show_chats(mut s)?
+            find(mut s)?
+        }
+        .NotSent { chat, text } => {
+            s.posting = std.num.max(s.posting, 1) - 1
+            if signed_in { give_back(mut s, chat, text) } else if !s.saved_for.is_empty() { add_text(mut s.saved, mut s.returned, chat, text) }
+        }
+        .Trouble(t) => {
+            if !signed_in { return }
+            if t.signed_out {
+                // What was typed waits for the same user to sign in again.
+                keep_draft(mut s, "")
+                let typed = std.mem.take(mut s.drafts)
+                let whose = s.me.clone()
+                let returned = Draft { chat: s.returned.chat.clone(), text: s.returned.text.clone() }
+                sign_out(mut s)?
+                s.saved = move typed
+                s.saved_for = move whose
+                s.returned = move returned
+                s.area = .Account
+            }
+            s.problem = t.text.clone()
+        }
+    }
+}
+
+/// Shows the newest messages of the open chat, which are read with that.
+priv fn show_newest(mut s: State, move newest: Vec<teams.store.Message>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    if !newest.is_empty() {
+        let last = newest[newest.len() - 1]
+        for old in s.chats {
+            if old.id != s.open || last.created_at <= old.last_message_at { continue }
+            let chat = old.clone()
+            chat.last_message_at = last.created_at
+            chat.last_message_deleted = last.deleted
+            chat.last_message_preview = teams.core.plain_text(last.body_html)
+            chat.last_message_sender_id = last.sender_id.clone()
+            chat.last_message_sender_name = last.sender_name.clone()
+            teams.store.upsert_chat(chat)?
+        }
+        teams.store.mark_read(s.open)?
+        show_chats(mut s)?
+    }
+    show_messages(mut s, move newest)
+}
+
+/// Puts text that could not be sent back into the field of its chat.
+priv fn give_back(mut s: State, chat: str, text: str) {
+    if chat == s.open {
+        s.draft = with_returned(s.draft, mut s.returned, chat, text)
+        return
+    }
+    add_text(mut s.drafts, mut s.returned, chat, text)
+}
+
+priv fn add_text(mut drafts: Vec<Draft>, mut returned: Draft, chat: str, text: str) {
+    for d in mut drafts { if d.chat == chat { d.text = with_returned(d.text, mut returned, chat, text); return } }
+    drafts.push(Draft { chat: chat.clone(), text: with_returned("", mut returned, chat, text) })
+}
+
+/// `now` with `text` before it, but after what came back earlier: several messages keep their order.
+priv fn with_returned(now: str, mut returned: Draft, chat: str, text: str) -> str {
+    let earlier = returned.chat == chat && !returned.text.is_empty() && now.starts_with(returned.text)
+    let rest = if earlier { now[returned.text.len()..now.len()].clone() } else if now.is_empty() { "" } else { "\n$now" }
+    returned = Draft { chat: chat.clone(), text: if earlier { "${returned.text}\n$text" } else { text.clone() } }
+    "${returned.text}$rest"
+}
+
+/// Opens a chat, and gets its messages when it is a real one.
+fn visit(mut s: State, id: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    open_chat(mut s, id)?
+    if s.online is .SignedIn { give(mut s, .LoadMessages(id.clone())) }
+}

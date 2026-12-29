@@ -1,0 +1,228 @@
+/// The open chat: its header, its messages and the field to write one.
+namespace teams.app
+
+const HEADER: f32 = 58.0
+const COMPOSER: f32 = 70.0
+const NOTICE: f32 = 30.0
+const EDGE: f32 = 20.0
+const AVATAR: f32 = 32.0
+const GAP: f32 = 10.0
+const BUBBLE_PAD_X: f32 = 12.0
+const BUBBLE_PAD_Y: f32 = 8.0
+const NAME_ROW: f32 = 20.0
+const TIME_ROW: f32 = 16.0
+const REACTION_ROW: f32 = 28.0
+const DAY_ROW: f32 = 40.0
+const ROW_GAP: f32 = 12.0
+const GROUP_GAP: f32 = 3.0
+const GROUP_MS: i64 = 300_000
+const MAX_BUBBLE: f32 = 560.0
+
+/// A message with its text laid out, so that its height is known before it is drawn.
+struct Bubble {
+    ix: u64
+    lines: Vec<Line>
+    day: bool
+    /// The first of several from one person in a row shows the name.
+    head: bool
+    mine: bool
+    height: f32
+}
+
+fn draw_conversation(s: State, mut v: ui.View<Msg>, width: f32, tall: f32) {
+    let panel = v.style(ui.Style { bg: .Some(rgb(PANEL)), radius: 10.0, clip_children: true })
+    let line = v.style(ui.Style { bg: .Some(rgb(EDGE_LINE)) })
+    let notice = if !s.problem.is_empty() { s.problem.clone() } else if s.past && !s.shared { "You see older messages. Click here for the newest." } else { "" }
+    let notice_h = if notice.is_empty() { 0.0 } else { NOTICE }
+    let height = std.num.max(tall - HEADER - 1.0 - COMPOSER - notice_h, 0.0)
+    v.col("conversation", ui.Box { h: .Fill, style: panel }) { mut v =>
+        if chat_of(s) is .Some(chat) { draw_header(s, mut v, chat) }
+        v.rect("line", ui.Box { h: .Fixed(1.0), style: line })
+        if s.shared {
+            not_built(s, mut v, "attach", "Shared", "Files and links from this chat will be here.")
+        } else {
+            draw_messages(s, mut v, width, height)
+        }
+        if notice_h > 0.0 {
+            let style = ink(mut v, LINK, 13.0, ui.FACE_REGULAR)
+            v.row("notice", ui.Box { h: .Fixed(NOTICE), align: .Center, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v => v.text("text", notice, style) }
+            if s.past && s.problem.is_empty() { v.on_click(.Open(s.open.clone())) }
+        }
+        if !s.shared { draw_composer(s, mut v) }
+    }
+}
+
+priv fn draw_header(s: State, mut v: ui.View<Msg>, chat: teams.store.Chat) {
+    let title = ink(mut v, INK, 16.0, ui.FACE_SEMIBOLD)
+    let button = ink(mut v, INK, 13.5, ui.FACE_SEMIBOLD)
+    let narrow = v.width() < NARROW
+    let taken: f32 = if narrow { RAIL + NARROW_SIDEBAR + 385.0 } else { 880.0 }
+    let name = one_line(mut v, chat.title, ui.Font.sized(16.0, ui.FACE_SEMIBOLD), std.num.max(v.width() - taken, 36.0))
+    // The user is in it too.
+    let people = std.num.max(members_of(chat).len(), 1) + 1
+    v.row("header", ui.Box { h: .Fixed(HEADER), align: .Center, gap: GAP, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
+        chat_avatar(s, mut v, chat, 36.0, PANEL)
+        v.text("title", name, title)
+        blank(mut v, "tab-gap", 6.0, 1.0)
+        tab(mut v, "Chat", !s.shared, false)
+        tab(mut v, "Shared", s.shared, true)
+        v.space()
+        let style = v.style(ui.Style { radius: 6.0, hover_bg: .Some(rgb(RAISED)) })
+        v.row("meet", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, gap: 6.0, style, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            picture(s, mut v, "video", "video", 20.0)
+            if !narrow { v.text("label", "Meet now", button) }
+        }
+        v.on_click(.NotYet("Calls"))
+        v.row("people", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, gap: 5.0 }) { mut v =>
+            picture(s, mut v, "people", "people", 18.0)
+            v.text("count", "$people", button)
+        }
+    }
+}
+
+priv fn tab(mut v: ui.View<Msg>, label: str, on: bool, shared: bool) {
+    let text = ink(mut v, if on { INK } else { SOFT }, 14.0, if on { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+    let bar = v.style(ui.Style { bg: if on { .Some(rgb(BLOOD)) } else { .Some(ui.Color.clear()) }, radius: 1.5 })
+    v.col(label, ui.Box { w: .Fixed(if shared { 56.0 } else { 40.0 }), h: .Fixed(HEADER), align: .Center }) { mut v =>
+        v.space()
+        v.text("label", label, text)
+        v.space()
+        v.rect("bar", ui.Box { h: .Fixed(3.0), style: bar })
+    }
+    v.on_click(.Tab(shared))
+}
+
+priv fn draw_composer(s: State, mut v: ui.View<Msg>) {
+    let frame = v.style(ui.Style { bg: .Some(rgb(HOVER)), radius: 10.0, border_w: 1.0, border: .Some(rgb(0x6b2229)) })
+    let input = v.style(ui.Style { bg: .Some(rgb(HOVER)), color: .Some(rgb(INK)), pad: ui.Insets.xy(4.0, 0.0), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+    v.row("composer", ui.Box { h: .Fixed(COMPOSER), align: .Center, pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
+        v.row("frame", ui.Box { h: .Fixed(46.0), align: .Center, gap: 2.0, style: frame, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            v.field("draft", "Type a message", s.draft, ui.FieldSpec { h: .Fixed(38.0), style: input }, { move text => Msg.Draft(text) })
+            v.on_key(.Enter, ui.Mods {}, .Send)
+            symbol_button(s, mut v, "Format", "format", .NotYet("Formatting"))
+            symbol_button(s, mut v, "Emoji", "mood", .NotYet("The emoji picker"))
+            symbol_button(s, mut v, "Attach", "attach", .NotYet("Attachments"))
+            symbol_button(s, mut v, "More", "add", .NotYet("More actions"))
+            symbol_button(s, mut v, "Send", if s.draft.trim().is_empty() { "send" } else { "send-on" }, .Send)
+        }
+    }
+}
+
+priv fn lay_out_bubbles(s: State, mut v: ui.View<Msg>, room: f32) -> Vec<Bubble> {
+    let out: Vec<Bubble> = []
+    for ix in 0..s.messages.len() {
+        let m = s.messages[ix]
+        let day = ix == 0 || !same_day(s.message_times[ix - 1], s.message_times[ix])
+        let head = day || s.messages[ix - 1].sender_id != m.sender_id || m.created_at - s.messages[ix - 1].created_at > GROUP_MS
+        let mine = m.sender_id == s.me
+        let lines = lay_out(mut v, s.bodies[ix], room)
+        let height = lines_height(lines) + 2.0 * BUBBLE_PAD_Y + TIME_ROW + (if head { ROW_GAP } else { GROUP_GAP })
+            + (if head && !mine { NAME_ROW } else { 0.0 })
+            + (if day { DAY_ROW } else { 0.0 }) + (if m.reactions.is_empty() { 0.0 } else { REACTION_ROW })
+        out.push(Bubble { ix, lines, day, head, mine, height })
+    }
+    out
+}
+
+/// How far up from the newest message the window looks: where the user scrolled to, or the
+/// search hit in the middle.
+priv fn position(s: State, bubbles: Vec<Bubble>, height: f32, most: f32) -> f32 {
+    let back = s.back
+    if s.target is .Some(id) {
+        let below: f32 = 0.0
+        for b in bubbles {
+            if s.messages[b.ix].message_id == id { below = b.height } else if below > 0.0 { below += b.height }
+        }
+        back = below - height / 2.0
+    }
+    std.num.max(std.num.min(back, most), 0.0)
+}
+
+priv fn draw_messages(s: State, mut v: ui.View<Msg>, width: f32, height: f32) {
+    let room = std.num.min(width - 2.0 * EDGE - AVATAR - GAP - 2.0 * BUBBLE_PAD_X - 40.0, MAX_BUBBLE)
+    let bubbles = lay_out_bubbles(s, mut v, room)
+    let total: f32 = ROW_GAP
+    for b in bubbles { total += b.height }
+    let most = std.num.max(total - height, 0.0)
+    let back = position(s, bubbles, height, most)
+    // Only what is on screen is drawn: `first..end`, with `top` where the first of them starts.
+    let count = bubbles.len()
+    let top = height - total + back
+    let first: u64 = 0
+    while first + 1 < count && top + bubbles[first].height <= 0.0 {
+        top += bubbles[first].height
+        first += 1
+    }
+    let end = first
+    let below = top
+    while end < count && below < height {
+        below += bubbles[end].height
+        end += 1
+    }
+    let at = ui.ListAt { first, end, anchor: first, top, sticky: .None, count }
+    v.col("messages", ui.Box { h: .Fixed(height) }) { mut v =>
+        v.list("rows", ui.Box { h: .Fill }, at) { mut v =>
+            for ix in first..end { draw_bubble(s, mut v, bubbles[ix]) }
+        }
+    }
+    v.on_input({ move e => match e.kind {
+        .Wheel { dx: _, dy, precise: _ } => .Send(.ScrollTo(std.num.max(std.num.min(back - dy, most), 0.0)))
+        _ => .Pass
+    } })
+}
+
+/// Reactions are kept as `👍 5|❤ 2`.
+priv fn draw_reactions(s: State, mut v: ui.View<Msg>, reactions: str) {
+    let pill = v.style(ui.Style { bg: .Some(rgb(EDGE_LINE)), corners: .Capsule })
+    let soft = ink(mut v, INK, 11.5, ui.FACE_REGULAR)
+    v.row("reactions", ui.Box { w: .Hug, h: .Fixed(REACTION_ROW), align: .Center, gap: 5.0 }) { mut v =>
+        for one in reactions.split("|") {
+            let parts = one.split(" ")
+            v.row(parts[0], ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, gap: 5.0, style: pill, pad: ui.Insets.xy(7.0, 0.0) }) { mut v =>
+                if picture_index(parts[0]).is_some() { picture(s, mut v, "emoji", parts[0], 15.0) } else { v.text("emoji", parts[0], soft) }
+                if parts.len() > 1 { v.text("count", parts[1], soft) }
+            }
+        }
+    }
+}
+
+priv fn draw_bubble(s: State, mut v: ui.View<Msg>, b: Bubble) {
+    let m = s.messages[b.ix]
+    let marked = match s.target { .Some(id) => id == m.message_id, .None => false }
+    let soft = ink(mut v, SOFT, 10.5, ui.FACE_REGULAR)
+    let day = ink(mut v, SOFT, 11.5, ui.FACE_REGULAR)
+    let name = ink(mut v, SOFT, 12.0, ui.FACE_SEMIBOLD)
+    let bubble = v.style(ui.Style {
+        bg: .Some(rgb(if b.mine { MINE } else { RAISED })), radius: 12.0
+        border_w: if marked { 2.0 } else { 0.0 }, border: if marked { .Some(rgb(TARGET)) } else { .None }
+    })
+    let pills = if m.reactions.is_empty() { 0.0 } else { m.reactions.split("|").len().to_f32() * 50.0 }
+    let least = std.num.max(if m.edited_at.is_some() { 80.0 } else { 34.0 }, pills)
+    let inner = std.num.max(std.f32.ceil(lines_width(b.lines)) + 2.0, least)
+    let time = time_label(s.message_times[b.ix])
+    let when = if m.edited_at.is_some() { "Edited  $time" } else { time }
+    v.col(m.message_id, ui.Box { h: .Fixed(b.height), pad: ui.Insets.xy(EDGE, 0.0) }) { mut v =>
+        if b.day {
+            v.row("day", ui.Box { h: .Fixed(DAY_ROW), align: .Center, justify: .Center }) { mut v =>
+                v.text("label", day_label(s.message_times[b.ix], s.today), day)
+            }
+        }
+        blank(mut v, "gap", 1.0, if b.head { ROW_GAP } else { GROUP_GAP })
+        v.row("line", ui.Box { gap: GAP, justify: if b.mine { .End } else { .Start } }) { mut v =>
+            if !b.mine {
+                if b.head { person(s, mut v, "sender", m.sender_name, "", AVATAR, PANEL) }
+                else { blank(mut v, "no-avatar", AVATAR, 1.0) }
+            }
+            v.col("body", ui.Box { w: .Hug }) { mut v =>
+                if b.head && !b.mine {
+                    v.row("name", ui.Box { w: .Hug, h: .Fixed(NAME_ROW) }) { mut v => v.text("sender", m.sender_name, name) }
+                }
+                v.col("bubble", ui.Box { w: .Fixed(inner + 2.0 * BUBBLE_PAD_X), style: bubble, pad: ui.Insets.xy(BUBBLE_PAD_X, BUBBLE_PAD_Y) }) { mut v =>
+                    for at in 0..b.lines.len() { draw_line(s, mut v, at, b.lines[at], inner) }
+                    if !m.reactions.is_empty() { draw_reactions(s, mut v, m.reactions) }
+                    v.row("when", ui.Box { h: .Fixed(TIME_ROW), align: .End, justify: .End }) { mut v => v.text("time", when, soft) }
+                }
+            }
+        }
+    }
+}

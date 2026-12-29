@@ -1,0 +1,240 @@
+/// The local cache: chats, messages and a full-text index, in SQLite.
+/// Ported from `crates/store`. The columns keep their names from there; the parts the window
+/// does not use yet (channels, sync cursors, attachments) are not here.
+namespace teams.store
+
+@derive(sql.Row, Eq, Show)
+pub struct Chat {
+    pub id: str
+    /// `oneOnOne`, `group` or `meeting`.
+    pub kind: str
+    pub title: str
+    /// The folder of the chat list the user put it in. Empty for none.
+    pub folder: str = ""
+    /// The other people in it, as `id=name;id=name`.
+    pub members: str = ""
+    /// Unix milliseconds, as everywhere in this file.
+    pub last_message_at: i64 = 0
+    pub unread: bool = false
+    pub muted: bool = false
+    pub last_message_preview: str = ""
+    pub last_message_sender_id: str = ""
+    pub last_message_sender_name: str = ""
+    pub last_message_deleted: bool = false
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct Message {
+    pub conversation_id: str
+    pub message_id: str
+    pub sender_id: str
+    pub sender_name: str
+    pub created_at: i64
+    pub edited_at: Option<i64> = .None
+    pub deleted: bool = false
+    pub body_html: str
+    pub reactions: str = ""
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct Hit {
+    pub conversation_id: str
+    pub message_id: str
+    pub sender_name: str
+    pub created_at: i64
+    pub body: str
+}
+
+const SCHEMA: str = """
+CREATE TABLE chats (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    folder TEXT NOT NULL DEFAULT '',
+    members TEXT NOT NULL DEFAULT '',
+    last_message_at INTEGER NOT NULL,
+    unread INTEGER NOT NULL DEFAULT 0,
+    muted INTEGER NOT NULL DEFAULT 0,
+    last_message_preview TEXT NOT NULL DEFAULT '',
+    last_message_sender_id TEXT NOT NULL DEFAULT '',
+    last_message_sender_name TEXT NOT NULL DEFAULT '',
+    last_message_deleted INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+CREATE INDEX chats_by_last_message ON chats (last_message_at DESC);
+CREATE TABLE messages (
+    conversation_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    sender_id TEXT NOT NULL,
+    sender_name TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    edited_at INTEGER,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    body_html TEXT NOT NULL DEFAULT '',
+    reactions TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (conversation_id, message_id)
+) WITHOUT ROWID;
+CREATE INDEX messages_by_conversation_time ON messages (conversation_id, created_at DESC, message_id DESC);
+CREATE TABLE search_keys (
+    id INTEGER PRIMARY KEY,
+    conversation_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    UNIQUE (conversation_id, message_id)
+);
+CREATE VIRTUAL TABLE message_search USING fts5(body, sender, tokenize = 'unicode61 remove_diacritics 2');
+"""
+
+/// Brings the database to the newest schema. Safe to call on every start.
+pub fn migrate() needs { sql.Db } fails { sql.Error } {
+    let steps: Vec<sql.Migration> = [sql.Migration { version: 1, name: "initial", up: SCHEMA }]
+    let _ = sql.migrate(steps)?
+}
+
+pub fn upsert_chat(c: Chat) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"""
+        INSERT INTO chats (id, kind, title, folder, members, last_message_at, unread, muted, last_message_preview,
+            last_message_sender_id, last_message_sender_name, last_message_deleted)
+        VALUES (${c.id}, ${c.kind}, ${c.title}, ${c.folder}, ${c.members}, ${c.last_message_at}, ${c.unread}, ${c.muted}, ${c.last_message_preview},
+            ${c.last_message_sender_id}, ${c.last_message_sender_name}, ${c.last_message_deleted})
+        ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, title = excluded.title, folder = excluded.folder, members = excluded.members,
+            last_message_at = excluded.last_message_at, unread = excluded.unread, muted = excluded.muted,
+            last_message_preview = excluded.last_message_preview,
+            last_message_sender_id = excluded.last_message_sender_id,
+            last_message_sender_name = excluded.last_message_sender_name,
+            last_message_deleted = excluded.last_message_deleted
+        """.exec()?
+}
+
+/// Forgets every chat and message.
+pub fn clear() needs { sql.Db } fails { sql.Error } {
+    sql.tx_write({ mut tx =>
+        let _ = tx.exec(sql"DELETE FROM message_search")?
+        let _ = tx.exec(sql"DELETE FROM search_keys")?
+        let _ = tx.exec(sql"DELETE FROM messages")?
+        let _ = tx.exec(sql"DELETE FROM chats")?
+    })?
+}
+
+/// Every chat, the newest first.
+pub fn chats() -> Vec<Chat> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT * FROM chats ORDER BY last_message_at DESC, id".query_as<Chat>()?
+}
+
+pub fn mark_read(chat_id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE chats SET unread = 0 WHERE id = $chat_id".exec()?
+}
+
+/// Stores a message and its search entry together, or neither.
+pub fn upsert_message(m: Message) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write({ mut tx => write_message(mut tx, m)? })?
+}
+
+priv fn write_message(mut tx: sql.Tx, m: Message) needs { sql.Db } fails { sql.Error } {
+    let _ = tx.exec(sql"""
+        INSERT INTO messages (conversation_id, message_id, sender_id, sender_name, created_at,
+            edited_at, deleted, body_html, reactions)
+        VALUES (${m.conversation_id}, ${m.message_id}, ${m.sender_id}, ${m.sender_name}, ${m.created_at},
+            ${m.edited_at}, ${m.deleted}, ${m.body_html}, ${m.reactions})
+        ON CONFLICT (conversation_id, message_id) DO UPDATE SET sender_id = excluded.sender_id,
+            sender_name = excluded.sender_name, created_at = excluded.created_at, edited_at = excluded.edited_at,
+            deleted = excluded.deleted, body_html = excluded.body_html, reactions = excluded.reactions
+        """)?
+    let _ = tx.exec(sql"INSERT OR IGNORE INTO search_keys (conversation_id, message_id) VALUES (${m.conversation_id}, ${m.message_id})")?
+    let key = tx.scalar<i64>(sql"SELECT id FROM search_keys WHERE conversation_id = ${m.conversation_id} AND message_id = ${m.message_id}")?
+    let _ = tx.exec(sql"DELETE FROM message_search WHERE rowid = $key")?
+    if m.deleted { return }
+    let body = teams.core.plain_text(m.body_html)
+    if body.is_empty() { return }
+    let _ = tx.exec(sql"INSERT INTO message_search (rowid, body, sender) VALUES ($key, $body, ${m.sender_name})")?
+}
+
+/// The newest `limit` messages of a conversation, the oldest of them first.
+pub fn messages(chat_id: str, limit: i64) -> Vec<Message> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"""
+        SELECT * FROM messages WHERE conversation_id = $chat_id
+        ORDER BY created_at DESC, message_id DESC LIMIT $limit
+        """.query_as<Message>()?
+    rows.reverse()
+    rows
+}
+
+/// The messages around one of them, up to `each` on both sides, the oldest first. Empty when
+/// the message is not there.
+pub fn messages_around(chat_id: str, message_id: str, each: i64) -> Vec<Message> needs { sql.Db } fails { sql.Error } {
+    let hit = sql"SELECT * FROM messages WHERE conversation_id = $chat_id AND message_id = $message_id".query_as<Message>()?
+    if hit.is_empty() { return [] }
+    let at = hit[0].created_at
+    let rows = sql"""
+        SELECT * FROM messages WHERE conversation_id = $chat_id
+            AND (created_at < $at OR (created_at = $at AND message_id <= $message_id))
+        ORDER BY created_at DESC, message_id DESC LIMIT ${each + 1}
+        """.query_as<Message>()?
+    rows.reverse()
+    let newer = sql"""
+        SELECT * FROM messages WHERE conversation_id = $chat_id
+            AND (created_at > $at OR (created_at = $at AND message_id > $message_id))
+        ORDER BY created_at, message_id LIMIT $each
+        """.query_as<Message>()?
+    for m in move newer { rows.push(move m) }
+    rows
+}
+
+/// Stores a message the user wrote and makes it the last one of its chat, which is then read.
+pub fn send(m: Message) needs { sql.Db } fails { sql.Error } {
+    let preview = teams.core.plain_text(m.body_html)
+    sql.tx_write({ mut tx =>
+        write_message(mut tx, m)?
+        let _ = tx.exec(sql"""
+        UPDATE chats SET last_message_at = ${m.created_at}, unread = 0, last_message_deleted = 0,
+            last_message_preview = $preview, last_message_sender_id = ${m.sender_id},
+            last_message_sender_name = ${m.sender_name} WHERE id = ${m.conversation_id}
+        """)?
+    })?
+}
+
+/// Messages with every word of `query`, as word beginnings, the newest first. `from:name` looks
+/// in the sender only. The original ranks by `bm25`, which Blood's SQLite does not take in a join.
+pub fn search(query: str, limit: i64) -> Vec<Hit> needs { sql.Db } fails { sql.Error } {
+    let anywhere: Vec<str> = []
+    let senders: Vec<str> = []
+    for word in teams.core.words_in(query) {
+        let from = word.starts_with("from:")
+        let text: str = if from { word["from:".len()..word.len()].clone() } else { word.clone() }
+        if !has_word(text) { continue }
+        let quoted = text.replace("\"", "\"\"")
+        if from { senders.push("\"$quoted\"*") } else { anywhere.push("\"$quoted\"*") }
+    }
+    let words = std.text.join(anywhere, " ")
+    let from = std.text.join(senders, " ")
+    if words.is_empty() && from.is_empty() { return [] }
+    if from.is_empty() {
+        return sql"""
+            SELECT m.conversation_id, m.message_id, m.sender_name, m.created_at, message_search.body
+            FROM message_search
+            JOIN search_keys k ON k.id = message_search.rowid
+            JOIN messages m ON m.conversation_id = k.conversation_id AND m.message_id = k.message_id
+            WHERE message_search MATCH $words ORDER BY m.created_at DESC LIMIT $limit
+            """.query_as<Hit>()?
+    }
+    if words.is_empty() {
+        return sql"""
+            SELECT m.conversation_id, m.message_id, m.sender_name, m.created_at, message_search.body
+            FROM message_search
+            JOIN search_keys k ON k.id = message_search.rowid
+            JOIN messages m ON m.conversation_id = k.conversation_id AND m.message_id = k.message_id
+            WHERE message_search.sender MATCH $from ORDER BY m.created_at DESC LIMIT $limit
+            """.query_as<Hit>()?
+    }
+    sql"""
+        SELECT m.conversation_id, m.message_id, m.sender_name, m.created_at, message_search.body
+        FROM message_search
+        JOIN search_keys k ON k.id = message_search.rowid
+        JOIN messages m ON m.conversation_id = k.conversation_id AND m.message_id = k.message_id
+        WHERE message_search MATCH $words AND message_search.sender MATCH $from
+        ORDER BY m.created_at DESC LIMIT $limit
+        """.query_as<Hit>()?
+}
+
+priv fn has_word(text: str) -> bool {
+    for c in text.chars() { if std.text.is_alphanumeric(c) { return true } }
+    false
+}

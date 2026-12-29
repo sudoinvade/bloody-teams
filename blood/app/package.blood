@@ -1,0 +1,19 @@
+/// `teams.app`: the window, with the demo account or a real one.
+Package {
+    name: "teams.app"
+    entry: "teams.app.main"
+    deps: [
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "teams.core" }
+        Dep { name: "teams.store", caps: [.Clock] }
+        Dep { name: "teams.graph", caps: [.Clock, .Env, .Net, .Process, .Random] }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.tokens" }
+    ]
+    // Without this, Windows opens a black console window next to the program.
+    ffi: .Some { value: Ffi {
+        symbols: []
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    } }
+}

@@ -1,0 +1,70 @@
+# Bloody Teams
+
+A rebuild of this repository's Teams client in [Blood](https://github.com/anomalyco/blood), a language that is still pre-alpha. It is a fun project and stands on its own: nothing here is part of the Rust build.
+
+It starts with demo data. It can also sign in to a work or school account and show its chats, see [Sign in](#sign-in). Reading and sending has only been tried against a stand-in for Microsoft so far. With the real one, only a refused sign-in has.
+
+![The window with demo data](docs/window.png)
+
+## Run it
+
+You need Blood 0.0.23, clang 19 and lld 19. On Linux you also need the development packages of Wayland, xcb, xkbcommon, FreeType, HarfBuzz and Fontconfig, a Vulkan driver, and wgpu-native v29 in `/usr/local`.
+
+```sh
+sh setup.sh        # once: fetches Blood's window toolkit into pkg/
+blood pkg fetch    # once: fetches the packages in package.lock
+export BLOOD_CC=/usr/bin/clang-19
+mkdir -p out && blood build --release app -o out/bloody-teams
+./out/bloody-teams
+```
+
+On Linux, `sh linux/install-launcher.sh` then adds the program with its logo to your app menu.
+
+Tests: `blood test core`, `blood test store`, `blood test graph`, `blood test app`.
+
+Do not sign in with a `--dev` build: Blood's [security notes](https://github.com/anomalyco/blood/blob/main/.github/SECURITY.md) say never to use real secrets in one.
+
+On Windows the program is built by `.github/workflows/bloody-teams-windows.yml`. The run offers it as a download.
+
+## Sign in
+
+![Signed in to an invented account](docs/signed-in.png)
+
+The program uses Microsoft Graph, the official interface. It only shows the chats of work and school accounts, not those of private ones. It needs an app registration in the company of the account:
+
+1. In the [Entra admin center](https://entra.microsoft.com), register an app for accounts in this directory only. Add the platform "Mobile and desktop applications" with the redirect address `http://localhost`.
+2. Give it the delegated Microsoft Graph permissions `User.Read` and `Chat.ReadWrite`.
+3. Copy the application (client) ID and the directory (tenant) ID into the sign-in page of the program. `BLOODY_TEAMS_CLIENT` and `BLOODY_TEAMS_TENANT` fill them in at the start.
+
+The browser does the sign-in, so the program never sees the password. The keys it gets stay in memory: after closing the program you sign in again. Requests go through the `curl` of the system, because Blood calls its own TLS package unaudited.
+
+New messages do not arrive on their own. Microsoft allows apps to ask for the same data [only once a day](https://learn.microsoft.com/en-us/graph/api/resources/teams-api-overview) unless the user does something, so the program asks when you open a chat, press the reload button or sign in.
+
+## What is here
+
+| Folder | What it does | Rust original |
+|---|---|---|
+| `core/` | Turns message HTML into formatted text, and typed text into message HTML | `crates/core/src/spans.rs` |
+| `store/` | Chats, messages and full-text search in SQLite | `crates/store/` |
+| `graph/` | Signs in at Microsoft, reads and sends chats | None. The original uses the interface of the Teams web app |
+| `app/` | The window: chat list, conversation, search, sending | `crates/ui/` |
+
+`pkg/` is not checked in. Blood compiles fetched packages without inline assembly, which its toolkit needs on Linux, so `setup.sh` copies the toolkit into the workspace instead.
+
+## What is missing
+
+- New messages on their own, marking chats as read at Microsoft, online status, folders and profile pictures of a real account. Only the newest 200 chats and the newest 50 messages of a chat are loaded.
+- The local database lives in memory, so everything is loaded again after a start.
+- The logo as the symbol of the program on Windows and macOS: Blood 0.0.23 has no way to set it. `assets/bloody-teams.ico` is ready for it.
+- Calls and meetings: Blood has no WebRTC package yet.
+- Activity, Teams, Calendar, Calls, the Shared tab, new chats, formatting, the emoji picker and attachments: the buttons are there and say that the part is not built yet. Settings and notifications are missing too. Pictures show as `[Image]`.
+- Reply quotes show no time, and subscript and superscript are only smaller. Formatting does not go on past the end of a wrongly nested element.
+- Links do not open. Tables are plain rows, without columns that line up.
+- Only seven emoji show in color. Most others are an empty box on Linux, because the toolkit has no color emoji there. The seven are pictures inside the program. Italic text only gets a softer color, because the toolkit has no italic yet.
+- The window has no smallest size. Below about 700 points in width parts of it no longer fit.
+- A conversation shows 50 messages at a time. Older ones are only reachable through search, and in a real account not at all.
+- Search sorts by date. The original sorts by relevance.
+
+## Pictures
+
+`app/pictures.blood` is generated by `assets/embed-pictures.js`, because Blood 0.0.23 cannot put files into a program. The symbols are Material Symbols from `crates/app/assets/symbols/` (Apache License 2.0, see the license file there). The emoji are drawn from [Noto Color Emoji](https://github.com/googlefonts/noto-emoji) (SIL Open Font License 1.1).

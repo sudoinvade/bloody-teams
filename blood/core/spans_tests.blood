@@ -1,0 +1,209 @@
+/// The cases of `crates/core/tests/spans.rs` for what is ported.
+namespace teams.core
+
+priv fn t(value: str) -> Span { .Text(value.clone()) }
+
+test "a plain paragraph" { assert html_to_spans("<p>Hello world</p>") == [t("Hello world")] }
+
+test "paragraphs are separated by one break" {
+    assert html_to_spans("<p>one</p>\n<p>two</p><p>three</p>") == [t("one"), .LineBreak, t("two"), .LineBreak, t("three")]
+}
+
+test "inline formatting nests" {
+    assert html_to_spans("<p>a <b>bold <i>both</i></b> <em>it</em> <strong>s</strong></p>") == [
+        t("a "), .Bold([t("bold "), .Italic([t("both")])]), t(" "), .Italic([t("it")]), t(" "), .Bold([t("s")]),
+    ]
+}
+
+test "css keywords and important ignore case" {
+    let source = "<b style='font-weight:Normal!important'>plain</b><span style='font-weight:Bold; font-style:Italic !IMPORTANT'>both</span><span style='text-decoration:Underline LINE-THROUGH!important'>two</span>"
+    assert html_to_spans(source) == [t("plain"), .Bold([.Italic([t("both")])]), .Underline([.Strike([t("two")])])]
+}
+
+test "paragraphs and links keep inline styles" {
+    let source = "<p style='font-style:Italic;font-size:x-large!important;color:#abc'><a style='font-weight:bold !Important' href='https://example.com'>label</a><br></p>"
+    assert html_to_spans(source) == [.Italic([.Link { url: "https://example.com", children: [.Bold([t("label")])] }])]
+}
+
+test "a mention uses the visible name" {
+    assert html_to_spans("<p><at id=\"0\">Ada Example</at> please look</p>") == [
+        .Mention { name: "Ada Example", id: .Some("0") }, t(" please look"),
+    ]
+}
+
+test "a link keeps url and label" {
+    assert html_to_spans("<a href=\"https://example.test/x?a=1&amp;b=2\">docs</a>") == [
+        .Link { url: "https://example.test/x?a=1&b=2", children: [t("docs")] },
+    ]
+}
+
+test "an anchor without href is plain text" { assert html_to_spans("<a>nothing</a>") == [t("nothing")] }
+
+test "inline code and entities" {
+    assert html_to_spans("<p>run <code>a &lt; b</code> &amp; done</p>") == [t("run "), .Code("a < b"), t(" & done")]
+}
+
+test "a code block with a language class" {
+    assert html_to_spans("<p>x</p><pre class=\"language-rust\">fn main() {\n    1 &lt; 2\n}\n</pre>") == [
+        t("x"), .LineBreak, .CodeBlock { language: .Some("rust"), code: "fn main() {\n    1 < 2\n}" },
+    ]
+}
+
+test "the teams codeblock wrapper" {
+    assert html_to_spans("<codeblock class=\"language-js\"><pre>let a = 1;</pre></codeblock>") == [
+        .CodeBlock { language: .Some("js"), code: "let a = 1;" },
+    ]
+}
+
+test "a pre without language" {
+    assert html_to_spans("<pre>a\n  b</pre>") == [.CodeBlock { language: .None, code: "a\n  b" }]
+}
+
+test "the language is found on the inner code element" {
+    assert html_to_spans("<pre><code class=\"language-python\">print(1)</code></pre>") == [
+        .CodeBlock { language: .Some("python"), code: "print(1)" },
+    ]
+}
+
+test "a hosted content image" {
+    let url = "https://graph.microsoft.com/v1.0/chats/19:x@thread.v2/messages/1/hostedContents/aGVsbG8/$$value"
+    assert html_to_spans("<p>look</p><p><img src=\"$url\" width=\"300\" itemtype=\"http://schema.skype.com/AMSImage\"></p>") == [
+        t("look"), .LineBreak, .Image { url },
+    ]
+}
+
+test "emoji elements and emoji images become text" {
+    let source = "<p>hi <emoji id=\"smile\" alt=\"😄\" title=\"Smile\"></emoji> and <img itemtype=\"http://schema.skype.com/Emoji\" alt=\"👍\" src=\"https://statics.example.test/e.png\"></p>"
+    assert html_to_spans(source) == [t("hi 😄 and 👍")]
+}
+
+test "a reply quote" {
+    let source = "<blockquote itemscope=\"\" itemtype=\"http://schema.skype.com/Reply\" itemid=\"170\"><strong itemprop=\"mri\">Bob Sample</strong><span itemprop=\"time\">12:01</span><p itemprop=\"preview\">original text</p></blockquote><p>my answer</p>"
+    assert html_to_spans(source) == [
+        .Quote { message_id: .Some("170"), children: [.Bold([t("Bob Sample")]), t("12:01"), .LineBreak, t("original text")] },
+        .LineBreak, t("my answer"),
+    ]
+}
+
+test "list items" {
+    assert html_to_spans("<ul>\n<li>one</li>\n<li>two <b>b</b></li>\n</ul>") == [
+        .List { ordered: false, start: 1, items: [[t("one")], [t("two "), .Bold([t("b")])]] },
+    ]
+}
+
+test "an ordered list keeps start and nesting" {
+    assert html_to_spans("<ol start=\"9\"><li>a<ul><li>b</li></ul></li><li>c</li></ol>") == [
+        .List { ordered: true, start: 9, items: [
+            [t("a"), .LineBreak, .List { ordered: false, start: 1, items: [[t("b")]] }],
+            [t("c")],
+        ] },
+    ]
+}
+
+test "a list nested directly in a list joins the previous item" {
+    assert html_to_spans("<ul><li>a</li><ul><li>b</li></ul></ul>") == [
+        .List { ordered: false, start: 1, items: [[t("a"), .List { ordered: false, start: 1, items: [[t("b")]] }]] },
+    ]
+}
+
+test "headings keep their level up to three" {
+    assert html_to_spans("<h2>Title</h2><h5>Small</h5>") == [
+        .Heading { level: 2, children: [t("Title")] }, .LineBreak, .Heading { level: 3, children: [t("Small")] },
+    ]
+}
+
+test "strike, underline and rule" {
+    assert html_to_spans("<p><s>old</s> <u>new</u></p><hr>") == [
+        .Strike([t("old")]), t(" "), .Underline([t("new")]), .LineBreak, .Rule,
+    ]
+}
+
+test "table rows and header" {
+    assert html_to_spans("<table><thead><tr><th>Area</th><th>Owner</th></tr></thead><tbody><tr><td>Sync</td><td>Priya</td></tr></tbody></table>") == [
+        .Table { header_rows: 1, aligns: [], rows: [[[t("Area")], [t("Owner")]], [[t("Sync")], [t("Priya")]]] },
+    ]
+}
+
+test "a received mark is yellow" {
+    assert html_to_spans("<mark>x</mark>") == [.Colored { color: .None, background: .Some(0xffff00), children: [t("x")] }]
+}
+
+test "colour names and transparent colours parse" {
+    assert parse_color("silver") == .Some(0xc0c0c0)
+    assert parse_color("Navy") == .Some(0x000080)
+    assert parse_color("#abc") == .Some(0xaabbcc)
+    assert parse_color("rgba(255, 255, 0, 0)") == .None
+    assert parse_color("rgba(255, 255, 0, 0%)") == .None
+    assert parse_color("rgba(255, 255, 0, 0.5)") == .Some(0xffff00)
+}
+
+test "no-break spaces stay no-break spaces" {
+    assert html_to_spans("vendredi\u{a0}? samedi\u{202f}?") == [t("vendredi\u{a0}? samedi\u{202f}?")]
+}
+
+test "spaces at the edge of inline formatting survive" {
+    assert html_to_spans("Hello<b> world</b>") == [t("Hello"), .Bold([t(" world")])]
+    assert html_to_spans("<b> Note </b>") == [.Bold([t("Note")])]
+    assert html_to_spans("<strong>Note: </strong>text") == [.Bold([t("Note: ")]), t("text")]
+}
+
+priv fn depth_of(spans: Vec<Span>) -> u64 {
+    let deepest: u64 = 0
+    for span in spans {
+        let d: u64 = match span {
+            .Bold(c) | .BlockQuote(c) => 1 + depth_of(c)
+            .List { items, .. } => {
+                let inner: u64 = 0
+                for item in items { inner = std.num.max(inner, depth_of(item)) }
+                1 + inner
+            }
+            _ => 1
+        }
+        deepest = std.num.max(deepest, d)
+    }
+    deepest
+}
+
+test "deeply nested html keeps its text" {
+    for open in ["<div>", "<blockquote>", "<b>", "<ul>", "<ol><li>x</li>"] {
+        let source = ""
+        for _ in 0..5000u64 { source.push(open) }
+        source.push("deep text")
+        let spans = html_to_spans(source)
+        assert depth_of(spans) <= MAX_NESTING + 1
+    }
+}
+
+test "broken tags do not hang or lose text" {
+    assert html_to_spans("a < b") == [t("a < b")]
+    assert html_to_spans("x</b>y") == [t("xy")]
+    assert html_to_spans("<b title=\"x") == [.Bold([])]
+    let _ = html_to_spans("<a =x= / / \"<")
+}
+
+test "any input parses to the end" (seed: u64, mut random: std.Tape) {
+    let pieces = ["<", ">", "</", "p", "b", "li", "ul", " ", "=", "\"", "'", "/", "&amp;", "é", "x", "<!--", "-->", "table", "td"]
+    let source = ""
+    for _ in 0..random.pick(40) { source.push(pieces[random.pick(pieces.len())]) }
+    let spans = html_to_spans(source)
+    assert spans.len() <= source.len()
+}
+
+test "no-break spaces at the edges do not leave an empty line" {
+    assert html_to_spans("<p>text</p><p>&nbsp;</p>") == [.Text("text")]
+}
+
+test "an end tag inside a table cell does not close what is around the table" {
+    let spans = html_to_spans("<div><table><tr><td>x</div>y</td><td>z</td></tr></table></div>")
+    assert spans.len() == 1
+    assert spans[0] is .Table { .. }
+}
+
+test "the newline right after pre is not code" {
+    assert html_to_spans("<pre>\nfoo</pre>") == [.CodeBlock { language: .None, code: "foo" }]
+}
+
+test "unmatched end tags after deep nesting stay cheap, and the text is kept" {
+    let source = "${"<b>".repeat(20000)}x${"</i>".repeat(20000)}"
+    assert parse_html(source).raw_text(0) == "x"
+}

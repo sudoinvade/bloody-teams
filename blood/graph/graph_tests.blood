@@ -126,3 +126,33 @@ test "a refused or stopped sign-in says so" {
         assert stopped.text == "The sign-in was stopped."
     }
 }
+
+test "a note of Teams itself leaves a chat read" {
+    let c = std.json.decode<GraphChat>(r#"{"id":"a","chatType":"group","viewpoint":{"lastMessageReadDateTime":"2026-12-01T00:00:00Z"},"lastMessagePreview":{"messageType":"systemEventMessage","createdDateTime":"2026-12-28T11:00:00Z","from":null,"body":{"contentType":"html","content":"<systemEventMessage/>"}}}"#)?
+    let chat = chat_from(c, "me")
+    assert !chat.unread && chat.last_message_sender_name == "" && chat.last_message_at > 0
+}
+
+/// Loses the connection, or breaks down, after the message was on its way.
+layer Shaky(status: u64): Web {
+    fn send(_ask: Ask) -> Answer fails { Trouble } {
+        if status == 0 { fail Trouble { text: "Lost.", unsure: true } }
+        Answer { status, body: "not json" }
+    }
+}
+
+test "only a message that may have arrived comes with a warning" {
+    for (status, warned) in [(0u64, true), (503u64, true), (403u64, false)] {
+        provide { std.sys.Clock.Fixed, Shaky(status) } {
+            let a = Account { app: app(), tokens: Tokens { access: "key", refresh: "", until: now() + 1000 } }
+            match try send(mut a, "c", "<p>x</p>") {
+                .Ok(_) => assert false
+                .Err(t) => assert t.unsure == warned && t.text.contains("may have arrived") == warned
+            }
+        }
+    }
+    provide { std.sys.Clock.Fixed, Shaky(201) } {
+        let a = Account { app: app(), tokens: Tokens { access: "key", refresh: "", until: now() + 1000 } }
+        assert send(mut a, "c", "<p>x</p>")?.is_none()
+    }
+}

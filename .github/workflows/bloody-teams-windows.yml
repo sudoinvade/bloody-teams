@@ -49,7 +49,7 @@ jobs:
           Join-Path $dir 'bin' | Out-File $env:GITHUB_PATH -Append -Encoding utf8
       - name: Fetch the window toolkit
         shell: bash
-        run: sh setup.sh
+        run: sh setup.sh && blood pkg fetch
       - name: Test
         run: |
           foreach ($p in 'core', 'store', 'graph', 'app') {

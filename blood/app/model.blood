@@ -84,6 +84,13 @@ struct State {
     client: str = ""
     tenant: str = ""
     attempt: u64 = 0
+    /// What was typed when the sign-in ran out, for the user with the id `saved_for`.
+    saved: Vec<Draft> = []
+    saved_for: str = ""
+    /// The unsent text that came back last, to put the next one after it.
+    returned: Draft = Draft { chat: "", text: "" }
+    /// How many messages are on their way to Microsoft.
+    posting: u64 = 0
     /// Jobs that the worker does not have yet.
     jobs: Vec<Job> = []
     /// How many jobs have not ended.
@@ -135,7 +142,7 @@ priv fn apply(mut s: State, msg: Msg) needs { sql.Db, std.sys.Clock } fails { sq
             visit(mut s, id)?
         }
         .OpenHit { chat, message } => {
-            open_chat(mut s, chat)?
+            visit(mut s, chat)?
             for m in s.messages { if m.message_id == message { s.target = .Some(message.clone()) } }
             if s.target.is_some() { return }
             let around = teams.store.messages_around(chat, message, PAGE / 2)?
@@ -147,10 +154,10 @@ priv fn apply(mut s: State, msg: Msg) needs { sql.Db, std.sys.Clock } fails { sq
         .Client(text) => s.client = text.clone()
         .Tenant(text) => s.tenant = text.clone()
         .SignIn => begin_sign_in(mut s)
-        .SignOut => sign_out(mut s)?
+        .SignOut => leave(mut s)?
         .Reload => reload(mut s)
         .Tick => {}
-        .Draft(text) => s.draft = text.clone()
+        .Draft(text) => if !s.open.is_empty() { s.draft = text.clone() }
         .Query(text) => {
             s.query = text.clone()
             if !text.trim().is_empty() { s.area = .Chat }
@@ -221,6 +228,7 @@ priv fn send(mut s: State) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let .Some(html) = teams.core.text_to_html(s.draft) else { return }
     if chat_of(s).is_none() { return }
     if s.online is .SignedIn {
+        s.posting += 1
         give(mut s, .Post { chat: s.open.clone(), html, text: s.draft.clone() })
         s.draft = ""
         return

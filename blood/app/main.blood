@@ -7,6 +7,8 @@ const HEIGHT: f32 = 760.0
 const WAIT_MS: u64 = 16
 /// How often the window looks for news while the worker has something to do.
 const TICK_MS: i64 = 100
+const QUIT_ROUNDS: u64 = 60
+const QUIT_PAUSE_MS: i64 = 50
 
 pub fn main() -> u8 fails { sql.Error, std.Malformed, std.compress.deflate.Error } {
     provide { std.sys.Host, sql.sqlite.Memory, ui.WindowHost, std.tasks.PoolTasks } {
@@ -32,7 +34,6 @@ pub fn main() -> u8 fails { sql.Error, std.Malformed, std.compress.deflate.Error
             defer std.sync.Channel.release(move news)
             scope {
                 let worker = fork { work(jobs, news) }
-                // Cancelling also ends a request that is still under way.
                 defer { jobs.close(); std.tasks.Task.cancel(move worker) }
                 window.run_with(mut scene, mut state, WAIT_MS, draw, { mut s, move msg, move cmds =>
                     if msg is .Tick {
@@ -49,6 +50,18 @@ pub fn main() -> u8 fails { sql.Error, std.Malformed, std.compress.deflate.Error
                     }
                     move cmds
                 })
+                jobs.close()
+                // A message that was just sent gets a moment to go out. A request that hangs would
+                // hold the closed window for up to half a minute, so nothing else is waited for.
+                for _ in 0..QUIT_ROUNDS {
+                    if state.posting == 0 { break }
+                    let _ = try std.tasks.sleep(std.time.millis(QUIT_PAUSE_MS))
+                    loop {
+                        let .Ok(one) = news.try_recv() else { break }
+                        hear(mut state, move one)
+                    }
+                }
+                if state.waiting > 0 { std.sys.Process.exit(0) }
             }
             0
         }

@@ -104,9 +104,17 @@ pub layer SystemBrowser(windows: str): Browser needs { std.sys.Process } {
             c
         } else if std.os.target() is .MacOs { std.sys.command("open") } else { std.sys.command("xdg-open") }
         std.sys.arg(mut cmd, url)
-        cmd.timeout_ns = 20_000_000_000
-        let done = try { std.sys.Process.run_status(cmd)? } catch { _ => fail Trouble { text: "The browser could not be opened." } }
-        if done.status != .Code(0) { fail Trouble { text: "The browser could not be opened." } }
+        // Detached and not waited for: `xdg-open` can stay as long as the browser it starts, and
+        // Windows would otherwise end a browser that rundll32 started together with rundll32.
+        let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+        let child = try { std.sys.spawn_io(cmd, options)? } catch { _ => fail Trouble { text: "The browser could not be opened." } }
+        match std.sys.IoChild.detach(move child) {
+            .Ok(_) => {}
+            .Err(std.sys.IoDetachError { child: back, .. }) => {
+                back.abort()
+                fail Trouble { text: "The browser could not be opened." }
+            }
+        }
     }
 }
 

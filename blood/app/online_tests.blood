@@ -26,8 +26,8 @@ test "signing in replaces the demo and opens the newest chat" {
         let s = signed_in()?
         assert s.problem == "" && s.me == "real-me" && s.chats.len() == 2
         assert s.open == "a" && s.messages.is_empty()
-        assert s.jobs.len() == 2
-        assert s.jobs[1] is .LoadMessages("a")
+        assert s.jobs.len() == 3
+        assert s.jobs[1] is .LoadChats && s.jobs[2] is .LoadMessages("a")
         hear(mut s, .Messages { chat: "a", all: [message("a", "1", 2000)] })
         assert s.messages.len() == 1
         update(mut s, .Query("zebra"))
@@ -88,7 +88,7 @@ test "a message shows once Microsoft took it, and comes back if it did not" {
         hear(mut s, .NotSent { chat: "b", text: "other" })
         update(mut s, .Open("b"))
         assert s.draft == "other"
-        hear(mut s, .Sent(message("a", "9", 5000)))
+        hear(mut s, .Sent { chat: "a", message: .Some(message("a", "9", 5000)) })
         assert s.chats[0].id == "a" && s.chats[0].last_message_at == 5000 && s.messages.is_empty()
     }
 }
@@ -133,5 +133,108 @@ test "an account without chats can be drawn, and sends nothing" {
         assert s.jobs.len() == before + 1
         update(mut s, .Go(.Account))
         assert drawn(s, mut w) > 20
+    }
+}
+
+test "the end of an abandoned sign-in leaves the next one alone" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let s = start()?
+        s.client = SOME_ID
+        s.tenant = SOME_ID
+        update(mut s, .SignIn)
+        update(mut s, .SignOut)
+        update(mut s, .SignIn)
+        hear(mut s, .SignInFailed { attempt: 1, text: "Stopped" })
+        hear(mut s, .Trouble(teams.graph.Trouble { text: "Old", signed_out: true }))
+        assert s.online is .SigningIn && s.problem == ""
+        hear(mut s, .SignInFailed { attempt: 2, text: "Refused" })
+        assert s.online is .Demo && s.problem == "Refused" && s.area == .Account
+    }
+}
+
+test "text survives a sign-in that ran out, but only for the same user" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        for (who, kept) in [("real-me", true), ("somebody", false)] {
+            let s = signed_in()?
+            update(mut s, .Draft("first"))
+            update(mut s, .Send)
+            update(mut s, .Draft("second"))
+            update(mut s, .Send)
+            hear(mut s, .NotSent { chat: "a", text: "first" })
+            hear(mut s, .Trouble(teams.graph.Trouble { text: "Run out", signed_out: true }))
+            hear(mut s, .NotSent { chat: "a", text: "second" })
+            assert s.online is .Demo && s.draft == "" && s.posting == 0
+            update(mut s, .SignIn)
+            hear(mut s, .SignedIn { attempt: s.attempt, id: who.clone(), name: "Dana Real" })
+            hear(mut s, .Chats([chat("a", "Alpha", 2000)]))
+            assert s.draft == if kept { "first\nsecond" } else { "" }
+            update(mut s, .SignOut)
+            assert s.saved.is_empty()
+        }
+    }
+}
+
+test "messages that come back keep their order" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let s = signed_in()?
+        update(mut s, .Draft("typed since"))
+        hear(mut s, .NotSent { chat: "a", text: "one" })
+        hear(mut s, .NotSent { chat: "a", text: "two" })
+        assert s.draft == "one\ntwo\ntyped since"
+    }
+}
+
+test "the open chat is read once its new message shows, and stays read" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let s = signed_in()?
+        update(mut s, .Reload)
+        hear(mut s, .Chats([chat("a", "Alpha", 3000), chat("b", "Beta", 1000)]))
+        assert s.chats[0].unread
+        hear(mut s, .Messages { chat: "a", all: [message("a", "1", 2000), message("a", "2", 4000)] })
+        assert !s.chats[0].unread && s.chats[0].last_message_at == 4000 && s.messages.len() == 2
+        hear(mut s, .Chats([chat("a", "Alpha", 4000)]))
+        assert !s.chats[0].unread
+    }
+}
+
+test "a search hit asks for the chat's messages and stays on screen when they come" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let s = signed_in()?
+        hear(mut s, .Messages { chat: "b", all: [message("b", "1", 1000)] })
+        let before = s.jobs.len()
+        update(mut s, .OpenHit { chat: "b", message: "1" })
+        assert s.jobs.len() == before + 1 && s.jobs[before] is .LoadMessages("b")
+        hear(mut s, .Messages { chat: "b", all: [message("b", "2", 1500)] })
+        assert s.messages.len() == 2 && !s.past
+        let many: Vec<teams.store.Message> = []
+        for i in 0..PAGE { many.push(message("b", "m$i", 5000 + i)) }
+        hear(mut s, .Messages { chat: "b", all: move many })
+        assert s.past && s.messages.len() == 2
+        // Sending goes back to the newest message.
+        hear(mut s, .Sent { chat: "b", message: .Some(message("b", "mine", 9000)) })
+        assert !s.past && s.messages[s.messages.len() - 1].message_id == "mine"
+    }
+}
+
+test "a message that Microsoft took without showing it is asked for" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let s = signed_in()?
+        update(mut s, .Draft("hello"))
+        update(mut s, .Send)
+        assert s.posting == 1
+        hear(mut s, .Sent { chat: "a", message: .None })
+        assert s.posting == 0 && s.draft == "" && s.jobs[s.jobs.len() - 1] is .LoadMessages("a")
+    }
+}
+
+test "nothing can be typed before a chat is there" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        let s = start()?
+        s.client = SOME_ID
+        s.tenant = SOME_ID
+        update(mut s, .SignIn)
+        hear(mut s, .SignedIn { attempt: 1, id: "real-me", name: "Dana Real" })
+        update(mut s, .Draft("lost"))
+        assert s.draft == ""
     }
 }

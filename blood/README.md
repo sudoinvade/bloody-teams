@@ -12,6 +12,7 @@ You need Blood 0.0.23, clang 19 and lld 19. On Linux you also need the developme
 
 ```sh
 sh setup.sh        # once: fetches Blood's window toolkit into pkg/
+blood pkg fetch    # once: fetches the packages in package.lock
 export BLOOD_CC=/usr/bin/clang-19
 mkdir -p out && blood build --release app -o out/bloody-teams
 ./out/bloody-teams
@@ -59,7 +60,7 @@ New messages do not arrive on their own. Microsoft allows apps to ask for the sa
 - Links do not open. Tables are plain rows, without columns that line up.
 - Only seven emoji show in color. Most others are an empty box on Linux, because the toolkit has no color emoji there. The seven are pictures inside the program. Italic text only gets a softer color, because the toolkit has no italic yet.
 - The window has no smallest size. Below about 700 points in width parts of it no longer fit.
-- A conversation shows 50 messages at a time. Older ones are only reachable through search.
+- A conversation shows 50 messages at a time. Older ones are only reachable through search, and in a real account not at all.
 - Search sorts by date. The original sorts by relevance.
 
 ## Pictures

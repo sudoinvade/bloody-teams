@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force $Pictures | Out-Null
 $Pictures = (Resolve-Path $Pictures).Path
-Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Drawing, System.Web, UIAutomationClient, UIAutomationTypes
 Add-Type @'
 using System; using System.Runtime.InteropServices;
 public struct Spot { public int X, Y; }
@@ -76,17 +76,29 @@ try {
     }
     Picture '3-waiting'
     if (-not $url) { throw 'The browser did not get the address.' }
+    # A browser that ends together with its starter would be gone by now.
+    Start-Sleep 5
+    if (-not (Get-Process -Id $line.ProcessId -ErrorAction SilentlyContinue)) { throw 'The browser closed again.' }
     $query = [System.Web.HttpUtility]::ParseQueryString(([uri]$url).Query)
     foreach ($name in 'client_id', 'redirect_uri', 'state', 'code_challenge', 'scope') { if (-not $query[$name]) { throw "The address lost $name." } }
     Write-Host "::notice title=browser::$($line.Name) got the whole address"
     $page = Invoke-WebRequest "$($query['redirect_uri'])/?code=made-up&state=$($query['state'])" -UseBasicParsing
     if ($page.Content -notmatch 'go back to Bloody Teams') { throw 'The browser page looks wrong.' }
-    Start-Sleep 6
+    # What a screen reader would hear.
+    $said = ''
+    foreach ($i in 1..30) {
+        Start-Sleep 1
+        if ($app.HasExited) { throw 'The program ended during the sign-in.' }
+        $all = [System.Windows.Automation.AutomationElement]::FromHandle($handle).FindAll('Descendants', [System.Windows.Automation.Condition]::TrueCondition)
+        $said = @($all | ForEach-Object { $_.Current.Name }) -join ' | '
+        if ($said -match 'Microsoft refused the sign-in|No connection') { break }
+    }
     Picture '4-refused'
-    if ($app.HasExited) { throw 'The program ended during the sign-in.' }
+    Write-Host "The window says: $said"
+    if ($said -notmatch 'Microsoft refused the sign-in: AADSTS') { throw 'The program did not show the refusal of Microsoft.' }
     [void]$app.CloseMainWindow()
     if (-not $app.WaitForExit(5000)) { throw 'The program did not close.' }
-    Write-Host "::notice title=closed::ended with $($app.ExitCode)"
+    if ($app.ExitCode -ne 0) { throw "The program ended with $($app.ExitCode)." }
 } finally {
     if (-not $app.HasExited) { $app.Kill() }
 }

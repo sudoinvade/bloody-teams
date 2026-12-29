@@ -50,6 +50,7 @@ struct GraphMessage {
 
 @derive(std.Json)
 struct Preview {
+    @std.Json(rename: "messageType") kind: str = "message"
     @std.Json(rename: "createdDateTime") created: Option<str> = .None
     @std.Json(rename: "isDeleted") deleted: Option<bool> = .None
     from: Option<Sender> = .None
@@ -150,7 +151,9 @@ fn chat_from(c: GraphChat, me: str) -> teams.store.Chat {
     let topic = (c.topic ?? "").trim().clone()
     let title = if !topic.is_empty() { topic } else if !names.is_empty() { names } else { "Chat" }
     let out = teams.store.Chat { id: c.id.clone(), kind: c.kind.clone(), title, members, last_message_at: time_of(c.updated) }
-    if c.preview is .Some(p) {
+    // A note of Teams itself, as when somebody joins, moves the chat up but is nothing to read.
+    if c.preview is .Some(p) && p.kind != "message" { out.last_message_at = time_of(p.created) }
+    if c.preview is .Some(p) && p.kind == "message" {
         let from = sender_of(p.from)
         out.last_message_at = time_of(p.created)
         out.last_message_deleted = p.deleted ?? false
@@ -189,9 +192,10 @@ priv fn ask(mut a: Account, url: str, body: Option<str>) -> str needs { Web, std
     if answer.status >= 200 && answer.status < 300 { return answer.body.clone() }
     if answer.status == 401 { fail Trouble { text: "Microsoft wants you to sign in again.", signed_out: true } }
     if answer.status == 429 { fail Trouble { text: "Microsoft asks for a break. Try again in a minute." } }
+    let unsure = body.is_some() && answer.status >= 500
     // An error page that isn't JSON has no reason to show, the number says it then.
     let why = match try std.json.decode<GraphError>(answer.body) { .Ok(e) => e.error.message.clone(), .Err(_) => "" }
-    fail Trouble { text: "Microsoft answered with error ${answer.status}. $why" }
+    fail Trouble { text: "Microsoft answered with error ${answer.status}. $why", unsure }
 }
 
 priv fn decoded<T: std.Json>(text: str) -> T fails { Trouble } {
@@ -226,14 +230,23 @@ pub fn chats(mut a: Account) -> Vec<teams.store.Chat> needs { Web, std.sys.Clock
 
 /// The newest messages of a chat.
 pub fn messages(mut a: Account, chat: str) -> Vec<teams.store.Message> needs { Web, std.sys.Clock } fails { Trouble } {
-    let page = decoded<Page<GraphMessage>>(ask(mut a, "$GRAPH/chats/${encoded(chat)}/messages?$$top=50", .None)?)?
+    let page = decoded<Page<GraphMessage>>(ask(mut a, "$GRAPH/chats/${encoded(chat)}/messages?$$orderby=createdDateTime%20desc&$$top=50", .None)?)?
     let out: Vec<teams.store.Message> = []
     for m in page.value { if message_from(m, chat) is .Some(one) { out.push(one.clone()) } }
     out
 }
 
-/// Sends a message and answers with it as Teams keeps it.
+/// Sends a message and answers with it as Teams keeps it, or with nothing if Microsoft took it but
+/// did not say how it looks.
 pub fn send(mut a: Account, chat: str, html: str) -> Option<teams.store.Message> needs { Web, std.sys.Clock } fails { Trouble } {
     let body = std.json.encode(NewMessage { body: NewBody { kind: "html", content: html.clone() } })
-    message_from(decoded<GraphMessage>(ask(mut a, "$GRAPH/chats/${encoded(chat)}/messages", .Some(body))?)?, chat)
+    // First, so that trouble here is never taken for trouble with the message.
+    try { keep_fresh(a.app, mut a.tokens)? } catch { t => fail Trouble { text: t.text.clone(), signed_out: t.signed_out } }
+    let answer = try { ask(mut a, "$GRAPH/chats/${encoded(chat)}/messages", .Some(body))? } catch {
+        t => {
+            if !t.unsure { fail t }
+            fail Trouble { text: "${t.text} Your message may have arrived all the same: reload before you send it again.", unsure: true }
+        }
+    }
+    match try std.json.decode<GraphMessage>(answer) { .Ok(m) => message_from(m, chat), .Err(_) => .None }
 }

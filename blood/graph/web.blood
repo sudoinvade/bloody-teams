@@ -21,6 +21,8 @@ pub struct Trouble {
     pub text: str
     /// The sign-in has run out or was taken back.
     pub signed_out: bool = false
+    /// The request may have reached Microsoft all the same.
+    pub unsure: bool = false
 }
 
 pub shareable service Web {
@@ -75,7 +77,11 @@ pub layer Curl(windows: str): Web needs { std.sys.Process } {
         } catch {
             std.sys.IoError { kind, .. } => fail Trouble { text: if kind == .NotFound { "The program curl is missing on this computer." } else { "The request to Microsoft could not be sent." } }
         }
-        if out.status != .Code(0) { fail Trouble { text: "No connection to Microsoft. ${out.stderr.trim()}" } }
+        if out.status != .Code(0) {
+            // Wrong settings, no address, no connection, no agreed encryption: nothing was sent then.
+            let before = out.status is .Code(2 | 5 | 6 | 7 | 35 | 60)
+            fail Trouble { text: "No connection to Microsoft. ${out.stderr.trim()}", unsure: !before }
+        }
         read_answer(out.stdout)?
     }
 }
